@@ -1,73 +1,86 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
-#include <Geode/ui/Popup.hpp>
 
 using namespace geode::prelude;
 
-class PathFinderSettingsPopup : public Popup<> {
-private:
-    void addToggleRow(CCMenu* menu, float yPos, char const* label, std::string const& settingKey) {
-        auto rowLabel = CCLabelBMFont::create(label, "bigFont.fnt");
-        rowLabel->setScale(0.45f);
-        rowLabel->setAnchorPoint({0.f, 0.5f});
-        rowLabel->setPosition({-135.f, yPos});
-        menu->addChild(rowLabel);
-
-        auto onSpr = CCSprite::createWithSpriteFrameName("GJ_checkOn_001.png");
-        auto offSpr = CCSprite::createWithSpriteFrameName("GJ_checkOff_001.png");
-        onSpr->setScale(0.75f);
-        offSpr->setScale(0.75f);
-
-        bool currentVal = Mod::get()->getSettingValue<bool>(settingKey);
-
-        auto toggler = CCMenuItemToggler::create(
-            offSpr,
-            onSpr,
-            this,
-            menu_selector(PathFinderSettingsPopup::onToggleSetting)
-        );
-        toggler->setID(settingKey);
-        toggler->toggle(currentVal);
-        toggler->setPosition({125.f, yPos});
-        menu->addChild(toggler);
-    }
-
-    void onToggleSetting(CCObject* sender) {
-        auto toggler = static_cast<CCMenuItemToggler*>(sender);
-        if (!toggler) return;
-
-        std::string key = toggler->getID();
-        // CCMenuItemToggler passes the state BEFORE the click toggles it
-        bool nextState = !toggler->isToggled();
-        Mod::get()->setSettingValue<bool>(key, nextState);
-        log::debug("Path Finder setting '{}' set to {}", key, nextState);
-    }
-
+class PathFinderSettingsLayer : public FLAlertLayer {
 protected:
-    bool setup() override {
-        this->setTitle("Path Finder Settings");
+    bool init(float width, float height) {
+        if (!FLAlertLayer::init(nullptr, "Path Finder Settings", "Close", nullptr, width, false, height, 0.f)) {
+            return false;
+        }
 
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
         auto menu = CCMenu::create();
-        menu->setPosition(this->m_mainLayer->getContentSize() / 2.f);
-        this->m_mainLayer->addChild(menu);
+        menu->setPosition(winSize / 2.f);
+        this->m_mainLayer->addChild(menu, 10);
 
-        addToggleRow(menu, 48.f,  "Enable Path Finder", "enabled");
-        addToggleRow(menu, 16.f,  "Show Calculated Path", "show-path");
-        addToggleRow(menu, -16.f, "Highlight Obstacles", "show-hitboxes");
-        addToggleRow(menu, -48.f, "Auto-Recalculate", "auto-recalculate");
+        struct ToggleEntry {
+            char const* label;
+            char const* key;
+            float y;
+        };
+
+        ToggleEntry entries[] = {
+            {"Enable Path Finder",   "enabled",          42.f},
+            {"Show Calculated Path", "show-path",        14.f},
+            {"Highlight Obstacles",  "show-hitboxes",   -14.f},
+            {"Auto-Recalculate",     "auto-recalculate",-42.f},
+        };
+
+        for (auto const& entry : entries) {
+            auto label = CCLabelBMFont::create(entry.label, "bigFont.fnt");
+            label->setScale(0.42f);
+            label->setAnchorPoint({0.f, 0.5f});
+            label->setPosition({-130.f, entry.y});
+            menu->addChild(label);
+
+            bool current = Mod::get()->getSettingValue<bool>(entry.key);
+            auto statusLabel = CCLabelBMFont::create(current ? "ON" : "OFF", "bigFont.fnt");
+            statusLabel->setScale(0.42f);
+            statusLabel->setColor(current ? ccColor3B{80, 255, 120} : ccColor3B{255, 95, 95});
+
+            auto btn = CCMenuItemSpriteExtra::create(
+                statusLabel,
+                this,
+                menu_selector(PathFinderSettingsLayer::onToggle)
+            );
+            btn->setUserObject(CCString::create(entry.key));
+            btn->setPosition({115.f, entry.y});
+            menu->addChild(btn);
+        }
 
         return true;
     }
 
+    void onToggle(CCObject* sender) {
+        auto btn = static_cast<CCMenuItemSpriteExtra*>(sender);
+        if (!btn) return;
+
+        auto keyObj = static_cast<CCString*>(btn->getUserObject());
+        if (!keyObj) return;
+
+        std::string key = keyObj->getCString();
+        bool nextVal = !Mod::get()->getSettingValue<bool>(key);
+        Mod::get()->setSettingValue<bool>(key, nextVal);
+
+        if (auto label = static_cast<CCLabelBMFont*>(btn->getNormalImage())) {
+            label->setString(nextVal ? "ON" : "OFF");
+            label->setColor(nextVal ? ccColor3B{80, 255, 120} : ccColor3B{255, 95, 95});
+        }
+
+        log::info("Path Finder setting '{}' -> {}", key, nextVal);
+    }
+
 public:
-    static PathFinderSettingsPopup* create() {
-        auto ret = new PathFinderSettingsPopup();
-        if (ret->initAnchored(320.f, 210.f)) {
+    static PathFinderSettingsLayer* create() {
+        auto ret = new PathFinderSettingsLayer();
+        if (ret && ret->init(330.f, 210.f)) {
             ret->autorelease();
             return ret;
         }
-        delete ret;
+        CC_SAFE_DELETE(ret);
         return nullptr;
     }
 };
@@ -97,7 +110,7 @@ class $modify(PathFinderPauseLayer, PauseLayer) {
     }
 
     void onPathFinderButton(CCObject*) {
-        if (auto popup = PathFinderSettingsPopup::create()) {
+        if (auto popup = PathFinderSettingsLayer::create()) {
             popup->show();
         }
     }
