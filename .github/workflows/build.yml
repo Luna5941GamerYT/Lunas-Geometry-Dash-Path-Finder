@@ -1,69 +1,38 @@
-name: Build Path Finder
+name: Build Geode Mod
 
 on:
   push:
-    branches: [ main ]
-  pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: Win64
-            os: windows-latest
-          - platform: MacOS
-            os: macos-latest
-          - platform: iOS
-            os: macos-latest
-          - platform: Android32
-            os: ubuntu-latest
-          - platform: Android64
-            os: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Build Geode mod
-        id: build
-        uses: geode-sdk/build-geode-mod@main
-        with:
-          sdk: latest
-          platform: ${{ matrix.platform }}
-          combine: true
-
-      - name: Upload platform artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mod-${{ matrix.platform }}
-          path: ${{ steps.build.outputs.build-output }}
-
-  combine:
-    name: Combine into single .geode
-    needs: build
+        config:
+          - target: android64
+          - target: android32
+          - target: ios
+          - target: win
+          - target: macm1
+          - target: macintel
+    name: Build ${{ matrix.config.target }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download all platform builds
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod-docker@v1
         with:
-          path: builds
-          merge-multiple: true
+          target: ${{ matrix.config.target }}
+          sdk: given
+          upload: true
 
-      - name: Combine .geode packages
-        id: combine
-        uses: geode-sdk/build-geode-mod/combine@main
+  merge:
+    name: Merge Universal Package
+    runs-on: ubuntu-latest
+    needs: ['build']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod-docker/merge@v1
         with:
-          path: builds
-
-      - name: Upload universal .geode
-        uses: actions/upload-artifact@v4
-        with:
-          name: luna5941.path-finder
-          path: ${{ steps.combine.outputs.output }}
+          upload: true
