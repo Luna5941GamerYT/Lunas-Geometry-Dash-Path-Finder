@@ -6,6 +6,92 @@
 
 using namespace geode::prelude;
 
+class ResetAIConfirmLayer : public CCLayer {
+private:
+    std::function<void()> m_onConfirm;
+
+    void onCancel(CCObject*) {
+        this->removeFromParentAndCleanup(true);
+    }
+
+    void onConfirm(CCObject*) {
+        auto cb = m_onConfirm;
+        this->removeFromParentAndCleanup(true);
+        if (cb) cb();
+    }
+
+protected:
+    bool init(std::function<void()> onConfirm) {
+        if (!CCLayer::init()) return false;
+        m_onConfirm = std::move(onConfirm);
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+
+        auto dimBg = CCLayerColor::create({0, 0, 0, 175}, winSize.width, winSize.height);
+        this->addChild(dimBg, 0);
+
+        auto panel = CCScale9Sprite::create("GJ_square01.png");
+        panel->setContentSize({340.f, 185.f});
+        panel->setPosition(winSize / 2.f);
+        this->addChild(panel, 1);
+
+        auto title = CCLabelBMFont::create("Wipe All AI Data?", "goldFont.fnt");
+        title->setScale(0.55f);
+        title->setColor({255, 110, 110});
+        title->setPosition({winSize.width / 2.f, winSize.height / 2.f + 62.f});
+        this->addChild(title, 2);
+
+        auto line1 = CCLabelBMFont::create("This will wipe all trained AI data.", "chatFont.fnt");
+        line1->setScale(0.68f);
+        line1->setPosition({winSize.width / 2.f, winSize.height / 2.f + 22.f});
+        this->addChild(line1, 2);
+
+        auto line2 = CCLabelBMFont::create("Resetting is NOT recommended!", "chatFont.fnt");
+        line2->setScale(0.68f);
+        line2->setColor({255, 190, 90});
+        line2->setPosition({winSize.width / 2.f, winSize.height / 2.f + 2.f});
+        this->addChild(line2, 2);
+
+        auto menu = CCMenu::create();
+        menu->setPosition(winSize / 2.f);
+        this->addChild(menu, 2);
+
+        auto cancelSpr = ButtonSprite::create("Keep AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        cancelSpr->setScale(0.52f);
+        auto cancelBtn = CCMenuItemSpriteExtra::create(
+            cancelSpr, this, menu_selector(ResetAIConfirmLayer::onCancel)
+        );
+        cancelBtn->setPosition({-65.f, -52.f});
+        menu->addChild(cancelBtn);
+
+        auto wipeSpr = ButtonSprite::create("Wipe Data", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        wipeSpr->setScale(0.52f);
+        auto wipeBtn = CCMenuItemSpriteExtra::create(
+            wipeSpr, this, menu_selector(ResetAIConfirmLayer::onConfirm)
+        );
+        wipeBtn->setPosition({65.f, -52.f});
+        menu->addChild(wipeBtn);
+
+        this->setKeypadEnabled(true);
+        return true;
+    }
+
+    void keyBackClicked() override {
+        this->removeFromParentAndCleanup(true);
+    }
+
+public:
+    static ResetAIConfirmLayer* create(std::function<void()> onConfirm) {
+        auto ret = new ResetAIConfirmLayer();
+        if (ret && ret->init(std::move(onConfirm))) {
+            ret->autorelease();
+            return ret;
+        }
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
+};
+
 class PathFinderSettingsLayer : public CCLayer {
 private:
     enum class Tab {
@@ -17,6 +103,7 @@ private:
 
     Tab m_currentTab = Tab::Settings;
     CCNode* m_contentContainer = nullptr;
+    CCLabelBMFont* m_statusNote = nullptr;
 
     void onClose(CCObject*) {
         this->removeFromParentAndCleanup(true);
@@ -27,8 +114,16 @@ private:
     void onTabAbout(CCObject*) { switchTab(Tab::About); }
     void onTabChangelog(CCObject*) { switchTab(Tab::Changelog); }
 
+    void setStatusNote(std::string const& text, ccColor3B color = {200, 230, 255}) {
+        if (m_statusNote) {
+            m_statusNote->setString(text.c_str());
+            m_statusNote->setColor(color);
+        }
+    }
+
     void switchTab(Tab tab) {
         m_currentTab = tab;
+        m_statusNote = nullptr;
         if (!m_contentContainer) return;
         m_contentContainer->removeAllChildrenWithCleanup(true);
 
@@ -78,45 +173,79 @@ private:
         menu->setPosition({0.f, 0.f});
         m_contentContainer->addChild(menu);
 
-        addToggle(menu, "Learn From Player", "ai-learn-player", 36.f);
-        addToggle(menu, "AI Self-Play", "ai-self-play", 12.f);
+        addToggle(menu, "Learn From Player", "ai-learn-player", 38.f);
+        addToggle(menu, "AI Self-Play", "ai-self-play", 16.f);
 
         auto const& ai = pathfinder::Engine::get().ai();
         auto stats = CCLabelBMFont::create(
             fmt::format("Samples: {} | Updates: {}", ai.sampleCount(), ai.totalUpdates()).c_str(),
             "chatFont.fnt"
         );
-        stats->setScale(0.62f);
-        stats->setPosition({0.f, -16.f});
+        stats->setScale(0.6f);
+        stats->setPosition({0.f, -6.f});
         m_contentContainer->addChild(stats);
 
-        auto trainSpr = ButtonSprite::create("Train Now", "goldFont.fnt", "GJ_button_01.png", 0.6f);
-        trainSpr->setScale(0.5f);
-        auto trainBtn = CCMenuItemSpriteExtra::create(
-            trainSpr, this, menu_selector(PathFinderSettingsLayer::onTrainNow)
+        auto exportSpr = ButtonSprite::create("Export AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        exportSpr->setScale(0.45f);
+        auto exportBtn = CCMenuItemSpriteExtra::create(
+            exportSpr, this, menu_selector(PathFinderSettingsLayer::onExportAI)
         );
-        trainBtn->setPosition({-52.f, -44.f});
-        menu->addChild(trainBtn);
+        exportBtn->setPosition({-88.f, -32.f});
+        menu->addChild(exportBtn);
+
+        auto importSpr = ButtonSprite::create("Import AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        importSpr->setScale(0.45f);
+        auto importBtn = CCMenuItemSpriteExtra::create(
+            importSpr, this, menu_selector(PathFinderSettingsLayer::onImportAI)
+        );
+        importBtn->setPosition({0.f, -32.f});
+        menu->addChild(importBtn);
 
         auto resetSpr = ButtonSprite::create("Reset AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
-        resetSpr->setScale(0.5f);
+        resetSpr->setScale(0.45f);
         auto resetBtn = CCMenuItemSpriteExtra::create(
             resetSpr, this, menu_selector(PathFinderSettingsLayer::onResetAI)
         );
-        resetBtn->setPosition({52.f, -44.f});
+        resetBtn->setPosition({88.f, -32.f});
         menu->addChild(resetBtn);
+
+        m_statusNote = CCLabelBMFont::create("Save file: pathfinder_ai_export.txt", "chatFont.fnt");
+        m_statusNote->setScale(0.55f);
+        m_statusNote->setColor({180, 220, 255});
+        m_statusNote->setPosition({0.f, -58.f});
+        m_contentContainer->addChild(m_statusNote);
     }
 
-    void onTrainNow(CCObject*) {
-        auto& ai = pathfinder::Engine::get().ai();
-        ai.trainBatch(8, 0.02f);
-        ai.saveToDisk();
-        switchTab(Tab::AI);
+    void onExportAI(CCObject*) {
+        bool ok = pathfinder::Engine::get().ai().exportToFile();
+        setStatusNote(
+            ok ? "Exported AI data to save folder!" : "Export failed!",
+            ok ? ccColor3B{110, 255, 140} : ccColor3B{255, 100, 100}
+        );
+    }
+
+    void onImportAI(CCObject*) {
+        bool ok = pathfinder::Engine::get().ai().importFromFile();
+        if (ok) {
+            switchTab(Tab::AI);
+            setStatusNote("Imported AI data successfully!", {110, 255, 140});
+        } else {
+            setStatusNote("No valid export file found!", {255, 100, 100});
+        }
     }
 
     void onResetAI(CCObject*) {
-        pathfinder::Engine::get().ai().resetModel();
-        switchTab(Tab::AI);
+        auto scene = CCDirector::sharedDirector()->getRunningScene();
+        if (!scene) return;
+
+        auto confirm = ResetAIConfirmLayer::create([this]() {
+            pathfinder::Engine::get().ai().resetModel();
+            this->switchTab(Tab::AI);
+            this->setStatusNote("All AI training data wiped.", {255, 130, 130});
+        });
+        if (confirm) {
+            scene->addChild(confirm, 1200);
+        }
     }
 
     void buildAboutTab() {
@@ -130,7 +259,7 @@ private:
         authorLine->setPosition({0.f, 8.f});
         m_contentContainer->addChild(authorLine);
 
-        auto descLine = CCLabelBMFont::create("Pathfinding, hitbox scan & Hold/Release AI", "chatFont.fnt");
+        auto descLine = CCLabelBMFont::create("Path guide, jump dots, hitboxes & AI", "chatFont.fnt");
         descLine->setScale(0.65f);
         descLine->setPosition({0.f, -20.f});
         m_contentContainer->addChild(descLine);
@@ -149,10 +278,10 @@ private:
         m_contentContainer->addChild(header);
 
         char const* lines[] = {
-            "- Added Pause Menu Path Finder button & tabs",
-            "- Added player POS/velocity/gamemode & hitbox scan",
-            "- Added Hold/Release predictor & on-device AI",
-            "- Added player input learning & self-play training"
+            "- Added live path line & jump prediction dots",
+            "- Added hitbox scanner & obstacle highlights",
+            "- Added AI export/import & wipe confirmation",
+            "- Added player learning & self-play training"
         };
 
         float y = 12.f;
@@ -307,12 +436,89 @@ class $modify(PathFinderPlayerObject, PlayerObject) {
 };
 
 class $modify(PathFinderPlayLayer, PlayLayer) {
+    struct Fields {
+        CCDrawNode* m_drawNode = nullptr;
+    };
+
+    void ensureOverlay() {
+        if (!m_fields->m_drawNode && this->m_objectLayer) {
+            auto dn = CCDrawNode::create();
+            dn->setID("pathfinder-overlay"_spr);
+            this->m_objectLayer->addChild(dn, 999);
+            m_fields->m_drawNode = dn;
+        }
+    }
+
+    void redrawOverlay() {
+        ensureOverlay();
+        auto dn = m_fields->m_drawNode;
+        if (!dn) return;
+        dn->clear();
+
+        if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+
+        auto const& decision = pathfinder::Engine::get().lastDecision();
+
+        // Draw predicted path line + jump prediction dots
+        if (Mod::get()->getSettingValue<bool>("show-path") && decision.pathPoints.size() >= 2) {
+            ccColor4F lineColor = decision.shouldHold
+                ? ccColor4F{0.25f, 1.0f, 0.55f, 0.9f}
+                : ccColor4F{0.35f, 0.75f, 1.0f, 0.9f};
+
+            for (size_t i = 0; i + 1 < decision.pathPoints.size(); ++i) {
+                dn->drawSegment(
+                    decision.pathPoints[i],
+                    decision.pathPoints[i + 1],
+                    2.2f,
+                    lineColor
+                );
+            }
+
+            for (auto const& marker : decision.jumpMarkers) {
+                dn->drawDot(
+                    {marker.x, marker.y},
+                    5.5f,
+                    ccColor4F{1.0f, 0.85f, 0.15f, 0.95f}
+                );
+            }
+        }
+
+        // Draw categorized hitboxes around the player
+        if (Mod::get()->getSettingValue<bool>("show-hitboxes")) {
+            for (auto const& hb : decision.hitboxes) {
+                float hw = std::max(6.f, hb.width * 0.5f);
+                float hh = std::max(6.f, hb.height * 0.5f);
+                CCPoint bl{hb.x - hw, hb.y - hh};
+                CCPoint tr{hb.x + hw, hb.y + hh};
+
+                ccColor4F boxColor{0.7f, 0.7f, 0.7f, 0.45f};
+                switch (hb.category) {
+                    case pathfinder::HitboxCategory::Hazard:
+                        boxColor = {1.0f, 0.25f, 0.25f, 0.75f};
+                        break;
+                    case pathfinder::HitboxCategory::Solid:
+                        boxColor = {0.25f, 0.65f, 1.0f, 0.65f};
+                        break;
+                    case pathfinder::HitboxCategory::Interactable:
+                        boxColor = {1.0f, 0.8f, 0.2f, 0.75f};
+                        break;
+                    case pathfinder::HitboxCategory::Other:
+                        boxColor = {0.75f, 0.75f, 0.75f, 0.4f};
+                        break;
+                }
+
+                dn->drawRect(bl, tr, {0.f, 0.f, 0.f, 0.f}, 1.5f, boxColor);
+            }
+        }
+    }
+
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) {
             return false;
         }
 
         pathfinder::Engine::get();
+        ensureOverlay();
         if (Mod::get()->getSettingValue<bool>("enabled")) {
             log::info("Path Finder initialized for level: {}", level->m_levelName);
         }
@@ -323,11 +529,13 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         pathfinder::Engine::get().onFrameTick(this, this->m_player1);
+        redrawOverlay();
     }
 
     void resetLevel() {
         bool died = this->m_player1 && this->m_player1->m_isDead;
         pathfinder::Engine::get().onAttemptReset(this, this->m_player1, died);
         PlayLayer::resetLevel();
+        redrawOverlay();
     }
 };
