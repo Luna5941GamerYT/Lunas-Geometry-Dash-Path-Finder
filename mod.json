@@ -16,7 +16,25 @@
 		"enabled": {
 			"type": "bool",
 			"name": "Enable Path Finder",
-			"description": "Toggle pathfinding visualization in levels.",
+			"description": "Master toggle for Path Finder.",
+			"default": true
+		},
+		"show-path": {
+			"type": "bool",
+			"name": "Show Calculated Path",
+			"description": "Render the computed path line in levels.",
+			"default": true
+		},
+		"show-hitboxes": {
+			"type": "bool",
+			"name": "Highlight Obstacles",
+			"description": "Highlight hazard/hitbox boundaries evaluated by Path Finder.",
+			"default": false
+		},
+		"auto-recalculate": {
+			"type": "bool",
+			"name": "Auto-Recalculate",
+			"description": "Automatically recalculate path when player state or portals change.",
 			"default": true
 		}
 	}
