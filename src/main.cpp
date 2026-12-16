@@ -4,54 +4,10 @@
 
 using namespace geode::prelude;
 
-class PathFinderSettingsLayer : public FLAlertLayer {
-protected:
-    bool init(float width, float height) {
-        if (!FLAlertLayer::init(nullptr, "Path Finder Settings", "Close", nullptr, width, false, height, 0.f)) {
-            return false;
-        }
-
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
-        auto menu = CCMenu::create();
-        menu->setPosition(winSize / 2.f);
-        this->m_mainLayer->addChild(menu, 10);
-
-        struct ToggleEntry {
-            char const* label;
-            char const* key;
-            float y;
-        };
-
-        ToggleEntry entries[] = {
-            {"Enable Path Finder",   "enabled",          42.f},
-            {"Show Calculated Path", "show-path",        14.f},
-            {"Highlight Obstacles",  "show-hitboxes",   -14.f},
-            {"Auto-Recalculate",     "auto-recalculate",-42.f},
-        };
-
-        for (auto const& entry : entries) {
-            auto label = CCLabelBMFont::create(entry.label, "bigFont.fnt");
-            label->setScale(0.42f);
-            label->setAnchorPoint({0.f, 0.5f});
-            label->setPosition({-130.f, entry.y});
-            menu->addChild(label);
-
-            bool current = Mod::get()->getSettingValue<bool>(entry.key);
-            auto statusLabel = CCLabelBMFont::create(current ? "ON" : "OFF", "bigFont.fnt");
-            statusLabel->setScale(0.42f);
-            statusLabel->setColor(current ? ccColor3B{80, 255, 120} : ccColor3B{255, 95, 95});
-
-            auto btn = CCMenuItemSpriteExtra::create(
-                statusLabel,
-                this,
-                menu_selector(PathFinderSettingsLayer::onToggle)
-            );
-            btn->setUserObject(CCString::create(entry.key));
-            btn->setPosition({115.f, entry.y});
-            menu->addChild(btn);
-        }
-
-        return true;
+class PathFinderSettingsLayer : public CCLayer {
+private:
+    void onClose(CCObject*) {
+        this->removeFromParentAndCleanup(true);
     }
 
     void onToggle(CCObject* sender) {
@@ -73,10 +29,92 @@ protected:
         log::info("Path Finder setting '{}' -> {}", key, nextVal);
     }
 
+protected:
+    bool init() override {
+        if (!CCLayer::init()) {
+            return false;
+        }
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+
+        // Darken background behind the popup
+        auto dimBg = CCLayerColor::create({0, 0, 0, 150}, winSize.width, winSize.height);
+        this->addChild(dimBg, 0);
+
+        // Popup background box
+        auto panel = CCScale9Sprite::create("GJ_square01.png");
+        panel->setContentSize({340.f, 215.f});
+        panel->setPosition(winSize / 2.f);
+        this->addChild(panel, 1);
+
+        // Title
+        auto title = CCLabelBMFont::create("Path Finder Settings", "goldFont.fnt");
+        title->setScale(0.65f);
+        title->setPosition({winSize.width / 2.f, winSize.height / 2.f + 82.f});
+        this->addChild(title, 2);
+
+        auto menu = CCMenu::create();
+        menu->setPosition(winSize / 2.f);
+        this->addChild(menu, 2);
+
+        struct ToggleEntry {
+            char const* label;
+            char const* key;
+            float y;
+        };
+
+        ToggleEntry entries[] = {
+            {"Enable Path Finder",   "enabled",           42.f},
+            {"Show Calculated Path", "show-path",         14.f},
+            {"Highlight Obstacles",  "show-hitboxes",    -14.f},
+            {"Auto-Recalculate",     "auto-recalculate", -42.f},
+        };
+
+        for (auto const& entry : entries) {
+            auto label = CCLabelBMFont::create(entry.label, "bigFont.fnt");
+            label->setScale(0.4f);
+            label->setAnchorPoint({0.f, 0.5f});
+            label->setPosition({-140.f, entry.y});
+            menu->addChild(label);
+
+            bool current = Mod::get()->getSettingValue<bool>(entry.key);
+            auto statusLabel = CCLabelBMFont::create(current ? "ON" : "OFF", "bigFont.fnt");
+            statusLabel->setScale(0.4f);
+            statusLabel->setColor(current ? ccColor3B{80, 255, 120} : ccColor3B{255, 95, 95});
+
+            auto btn = CCMenuItemSpriteExtra::create(
+                statusLabel,
+                this,
+                menu_selector(PathFinderSettingsLayer::onToggle)
+            );
+            btn->setUserObject(CCString::create(entry.key));
+            btn->setPosition({125.f, entry.y});
+            menu->addChild(btn);
+        }
+
+        // Close button
+        auto closeSpr = ButtonSprite::create("Close", "goldFont.fnt", "GJ_button_01.png", 0.7f);
+        closeSpr->setScale(0.65f);
+        auto closeBtn = CCMenuItemSpriteExtra::create(
+            closeSpr,
+            this,
+            menu_selector(PathFinderSettingsLayer::onClose)
+        );
+        closeBtn->setPosition({0.f, -80.f});
+        menu->addChild(closeBtn);
+
+        this->setKeypadEnabled(true);
+        return true;
+    }
+
+    void keyBackClicked() override {
+        this->removeFromParentAndCleanup(true);
+    }
+
 public:
     static PathFinderSettingsLayer* create() {
         auto ret = new PathFinderSettingsLayer();
-        if (ret && ret->init(330.f, 210.f)) {
+        if (ret && ret->init()) {
             ret->autorelease();
             return ret;
         }
@@ -110,8 +148,10 @@ class $modify(PathFinderPauseLayer, PauseLayer) {
     }
 
     void onPathFinderButton(CCObject*) {
-        if (auto popup = PathFinderSettingsLayer::create()) {
-            popup->show();
+        if (auto layer = PathFinderSettingsLayer::create()) {
+            if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+                scene->addChild(layer, 999);
+            }
         }
     }
 };
