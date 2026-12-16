@@ -1,5 +1,5 @@
 {
-	"geode": "6.1.0",
+	"geode": "v6.1.0",
 	"gd": {
 		"win": "2.2091",
 		"android": "2.2091",
@@ -9,8 +9,8 @@
 	"id": "luna5941.path-finder",
 	"name": "Path Finder",
 	"version": "v0.1.0",
-	"developer": "Luna5941",
-	"description": "Cross-platform pathfinding and trajectory visualization tool for Geometry Dash.",
+	"developer": "Luna5941Gamer",
+	"description": "Pathfinding and trajectory calculation tool for Geometry Dash.",
 	"repository": "https://github.com/Luna5941/path-finder",
 	"settings": {
 		"enabled": {
