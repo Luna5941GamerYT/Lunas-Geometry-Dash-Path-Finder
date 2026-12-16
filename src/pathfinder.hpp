@@ -28,11 +28,19 @@ struct PlayerSnapshot {
 };
 
 struct NearbyObjectInfo {
+    float x = 0.f;
+    float y = 0.f;
     float relX = 0.f;
     float relY = 0.f;
     float width = 0.f;
     float height = 0.f;
     HitboxCategory category = HitboxCategory::Other;
+};
+
+struct JumpMarker {
+    float x = 0.f;
+    float y = 0.f;
+    float confidence = 0.5f;
 };
 
 struct DecisionResult {
@@ -42,6 +50,9 @@ struct DecisionResult {
     int nearestSolids = 0;
     int nearestInteractables = 0;
     int nearestOther = 0;
+    std::vector<cocos2d::CCPoint> pathPoints;
+    std::vector<JumpMarker> jumpMarkers;
+    std::vector<NearbyObjectInfo> hitboxes;
 };
 
 struct ExperienceSample {
@@ -54,6 +65,8 @@ class OnDeviceAI {
 public:
     void loadFromDisk();
     void saveToDisk() const;
+    bool exportToFile() const;
+    bool importFromFile();
 
     std::array<float, 8> extractFeatures(
         PlayerSnapshot const& player,
@@ -76,6 +89,7 @@ public:
     size_t sampleCount() const { return m_buffer.size(); }
     size_t totalUpdates() const { return m_updates; }
     std::filesystem::path modelFilePath() const;
+    std::filesystem::path exportFilePath() const;
 
 private:
     std::array<float, 8> m_weights{};
@@ -104,6 +118,8 @@ public:
         bool useAiPolicy
     );
 
+    DecisionResult const& lastDecision() const { return m_lastDecision; }
+
     void onFrameTick(PlayLayer* playLayer, PlayerObject* player);
     void onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding);
     void onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died);
@@ -112,6 +128,7 @@ public:
 
 private:
     OnDeviceAI m_ai;
+    DecisionResult m_lastDecision;
     bool m_initialized = false;
     bool m_lastHoldState = false;
     std::array<float, 8> m_lastFeatures{};
