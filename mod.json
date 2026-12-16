@@ -1,17 +1,17 @@
 {
-	"geode": "v6.1.0",
+	"geode": "6.1.0",
 	"gd": {
 		"win": "2.2091",
 		"android": "2.2091",
 		"mac": "2.2091",
 		"ios": "2.2091"
 	},
-	"id": "luna5941.path-finder",
+	"id": "luna5941gameryt.path-finder",
 	"name": "Path Finder",
 	"version": "v0.1.0",
-	"developer": "Luna5941Gamer",
+	"developer": "Luna5941GamerYT",
 	"description": "Pathfinding and trajectory calculation tool for Geometry Dash.",
-	"repository": "https://github.com/Luna5941/path-finder",
+	"repository": "https://github.com/Luna5941GamerYT/Lunas-Geometry-Dash-Path-Finder",
 	"settings": {
 		"enabled": {
 			"type": "bool",
