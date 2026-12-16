@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pathfinder {
@@ -61,6 +62,15 @@ struct ExperienceSample {
     std::array<float, 8> features{};
     int action = 0; // 0 = release, 1 = hold
     float reward = 0.f;
+    float x = 0.f;
+    float y = 0.f;
+};
+
+struct DeathSpotMemory {
+    float x = 0.f;
+    float y = 0.f;
+    int deaths = 0;
+    int lastAction = 0;
 };
 
 class OnDeviceAI {
@@ -81,8 +91,14 @@ public:
         std::array<float, 8> const& features,
         int action,
         bool fromPlayer,
-        float stepReward
+        float stepReward,
+        float x,
+        float y
     );
+
+    void recordDeathSpot(float x, float y, int actionAtDeath);
+    float deathPenaltyAt(float x, float y, int candidateAction) const;
+    void clearDeathSpots();
 
     void applyOutcomeReward(float terminalReward, size_t recentSteps = 60);
     void discardRecentSteps(size_t recentSteps = 90);
@@ -99,7 +115,9 @@ private:
     float m_bias = 0.f;
     size_t m_updates = 0;
     std::vector<ExperienceSample> m_buffer;
+    std::vector<DeathSpotMemory> m_deathSpots;
     static constexpr size_t kMaxBuffer = 8192;
+    static constexpr size_t kMaxDeathSpots = 128;
 };
 
 class Engine {
@@ -112,7 +130,7 @@ public:
         PlayLayer* playLayer,
         PlayerSnapshot const& player,
         cocos2d::CCPoint spawnPos,
-        float lookAheadX = 420.f,
+        float lookAheadX = 440.f,
         float rangeY = 260.f
     ) const;
 
@@ -124,6 +142,7 @@ public:
 
     DecisionResult const& lastDecision() const { return m_lastDecision; }
     bool isAiControlling() const;
+    bool isApplyingAiInput() const { return m_applyingAiInput; }
 
     void onFrameTick(PlayLayer* playLayer, PlayerObject* player);
     void onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding);
@@ -133,17 +152,24 @@ public:
     OnDeviceAI& ai() { return m_ai; }
 
 private:
-    void applyJumpInput(PlayLayer* playLayer, PlayerObject* player, bool hold);
+    void applyJumpInput(PlayerObject* player, bool hold);
+    void updateTriggerHitboxes(PlayerSnapshot const& snap, std::vector<NearbyObjectInfo> const& nearby);
 
     OnDeviceAI m_ai;
     DecisionResult m_lastDecision;
     cocos2d::CCPoint m_spawnPos{0.f, 0.f};
     bool m_hasSpawnPos = false;
     bool m_badHitboxInAttempt = false;
+    bool m_applyingAiInput = false;
     bool m_initialized = false;
     bool m_lastHoldState = false;
     std::array<float, 8> m_lastFeatures{};
     int m_lastAction = 0;
+    float m_lastX = 0.f;
+    float m_lastY = 0.f;
+
+    // Tracks trigger/interactable boxes entered so we only reward when exited without dying
+    std::vector<std::pair<std::array<float, 8>, int>> m_activeTriggerSamples;
 };
 
 } // namespace pathfinder
