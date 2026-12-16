@@ -26,8 +26,21 @@ A cross-platform **Geode** mod for **Geometry Dash (2.2091)** built with **Geode
 - `mod.json` — Geode mod metadata (`luna5941gameryt.path-finder`) and setting definitions.
 - `CMakeLists.txt` — C++23 build configuration and Geode SDK setup.
 - `src/main.cpp` — `PauseLayer` button/overlay (`PathFinderSettingsLayer`) and `PlayLayer` initialization hook.
+- `src/ai.cpp` — on-device learner (features, small neural net, replay memory, death-spot memory, persistence).
+- `src/pathfinder.cpp` — hitbox scanning and the per-frame `Engine` that feeds the learner.
+- `tests/` — simulator, unit tests and benchmark for the learner (no Geode needed).
 - `.github/workflows/build.yml` — Automated multi-target Docker build and universal package merge workflow.
 - `changelog.md` — Release history and changes.
+
+## Testing the AI
+
+The learner (`src/ai.cpp`) has no Geode dependency, so it can be tested and benchmarked on any machine with a C++20 compiler:
+
+```sh
+tests/run.sh          # unit tests + old-vs-new learning benchmark
+tests/run.sh test     # unit tests only
+tests/run.sh bench 50 # benchmark with 50 random levels
+```
 
 ## Author
 
