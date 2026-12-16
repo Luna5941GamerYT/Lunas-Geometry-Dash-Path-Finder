@@ -1,4 +1,3 @@
-
 #include "pathfinder.hpp"
 #include <algorithm>
 #include <cmath>
@@ -143,10 +142,10 @@ std::array<float, 8> OnDeviceAI::extractFeatures(
     PlayerSnapshot const& player,
     std::vector<NearbyObjectInfo> const& nearby
 ) const {
-    float minHazardDist = 420.f;
+    float minHazardDist = 440.f;
     float hazardRelY = 0.f;
-    float minSolidDist = 420.f;
-    float minInteractableDist = 420.f;
+    float minSolidDist = 440.f;
+    float minInteractableDist = 440.f;
 
     for (auto const& obj : nearby) {
         if (obj.category == HitboxCategory::SpawnAntiCheat) continue;
@@ -166,9 +165,9 @@ std::array<float, 8> OnDeviceAI::extractFeatures(
     return {
         std::clamp(player.velY / 18.f, -1.5f, 1.5f),
         std::clamp(hazardRelY / 150.f, -1.5f, 1.5f),
-        1.f - std::clamp(minHazardDist / 420.f, 0.f, 1.f),
-        1.f - std::clamp(minSolidDist / 420.f, 0.f, 1.f),
-        1.f - std::clamp(minInteractableDist / 420.f, 0.f, 1.f),
+        1.f - std::clamp(minHazardDist / 440.f, 0.f, 1.f),
+        1.f - std::clamp(minSolidDist / 440.f, 0.f, 1.f),
+        1.f - std::clamp(minInteractableDist / 440.f, 0.f, 1.f),
         player.isGrounded ? 1.f : 0.f,
         player.isUpsideDown ? 1.f : 0.f,
         std::clamp(static_cast<float>(player.gamemodeId) / 7.f, 0.f, 1.f)
@@ -187,17 +186,54 @@ void OnDeviceAI::recordStep(
     std::array<float, 8> const& features,
     int action,
     bool fromPlayer,
-    float stepReward
+    float stepReward,
+    float x,
+    float y
 ) {
     ExperienceSample sample;
     sample.features = features;
     sample.action = action ? 1 : 0;
     sample.reward = fromPlayer ? (stepReward + 0.15f) : stepReward;
+    sample.x = x;
+    sample.y = y;
 
     if (m_buffer.size() >= kMaxBuffer) {
         m_buffer.erase(m_buffer.begin());
     }
     m_buffer.push_back(sample);
+}
+
+void OnDeviceAI::recordDeathSpot(float x, float y, int actionAtDeath) {
+    for (auto& spot : m_deathSpots) {
+        if (std::hypot(spot.x - x, spot.y - y) < 55.f) {
+            ++spot.deaths;
+            spot.x = (spot.x + x) * 0.5f;
+            spot.y = (spot.y + y) * 0.5f;
+            spot.lastAction = actionAtDeath;
+            return;
+        }
+    }
+
+    if (m_deathSpots.size() >= kMaxDeathSpots) {
+        m_deathSpots.erase(m_deathSpots.begin());
+    }
+    m_deathSpots.push_back(DeathSpotMemory{x, y, 1, actionAtDeath});
+}
+
+float OnDeviceAI::deathPenaltyAt(float x, float y, int candidateAction) const {
+    float penalty = 0.f;
+    for (auto const& spot : m_deathSpots) {
+        float dist = std::hypot(spot.x - x, spot.y - y);
+        if (dist < 65.f && spot.lastAction == candidateAction) {
+            float proximity = 1.f - (dist / 65.f);
+            penalty += std::min(0.65f, 0.22f * static_cast<float>(spot.deaths)) * proximity;
+        }
+    }
+    return penalty;
+}
+
+void OnDeviceAI::clearDeathSpots() {
+    m_deathSpots.clear();
 }
 
 void OnDeviceAI::discardRecentSteps(size_t recentSteps) {
@@ -211,7 +247,10 @@ void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
     size_t start = m_buffer.size() > recentSteps ? m_buffer.size() - recentSteps : 0;
     for (size_t i = start; i < m_buffer.size(); ++i) {
         float weight = static_cast<float>(i - start + 1) / static_cast<float>(m_buffer.size() - start);
-        m_buffer[i].reward += terminalReward * weight;
+        float spotPenalty = (terminalReward < 0.f)
+            ? deathPenaltyAt(m_buffer[i].x, m_buffer[i].y, m_buffer[i].action)
+            : 0.f;
+        m_buffer[i].reward += (terminalReward - spotPenalty) * weight;
     }
     trainBatch(6, 0.02f);
     saveToDisk();
@@ -223,8 +262,10 @@ void OnDeviceAI::trainBatch(size_t epochs, float learningRate) {
     for (size_t e = 0; e < epochs; ++e) {
         for (auto const& sample : m_buffer) {
             float pred = predictHoldProbability(sample.features);
-            float target = static_cast<float>(sample.action);
-            float scale = std::clamp(1.f + sample.reward, 0.1f, 3.0f);
+            float target = (sample.reward < -0.5f)
+                ? (sample.action ? 0.f : 1.f)
+                : static_cast<float>(sample.action);
+            float scale = std::clamp(0.4f + std::abs(sample.reward), 0.2f, 3.0f);
             float error = (pred - target) * scale;
 
             for (size_t i = 0; i < m_weights.size(); ++i) {
@@ -243,6 +284,7 @@ void OnDeviceAI::resetModel() {
     m_bias = 0.f;
     m_updates = 0;
     m_buffer.clear();
+    m_deathSpots.clear();
     saveToDisk();
 }
 
@@ -331,12 +373,46 @@ bool OnDeviceAI::importFromFile() {
     return true;
 }
 
-void Engine::applyJumpInput(PlayLayer*, PlayerObject* player, bool hold) {
+void Engine::applyJumpInput(PlayerObject* player, bool hold) {
     if (!player) return;
+    m_applyingAiInput = true;
     if (hold) {
         player->pushButton(PlayerButton::Jump);
     } else {
         player->releaseButton(PlayerButton::Jump);
+    }
+    m_applyingAiInput = false;
+}
+
+void Engine::updateTriggerHitboxes(PlayerSnapshot const& snap, std::vector<NearbyObjectInfo> const& nearby) {
+    if (m_badHitboxInAttempt || snap.isDead) {
+        // Player died or hit a bad hitbox inside a trigger box -> do not reward trigger entry
+        m_activeTriggerSamples.clear();
+        return;
+    }
+
+    CCRect playerBox{snap.x - 10.f, snap.y - 10.f, 20.f, 20.f};
+    bool insideAnyTrigger = false;
+
+    for (auto const& obj : nearby) {
+        if (obj.category != HitboxCategory::Interactable) continue;
+        float w = std::max(14.f, obj.width);
+        float h = std::max(14.f, obj.height);
+        CCRect trigBox{obj.x - w * 0.5f, obj.y - h * 0.5f, w, h};
+        if (rectsOverlap(playerBox, trigBox)) {
+            insideAnyTrigger = true;
+            break;
+        }
+    }
+
+    if (insideAnyTrigger) {
+        m_activeTriggerSamples.emplace_back(m_lastFeatures, m_lastAction);
+    } else if (!m_activeTriggerSamples.empty()) {
+        // Entered trigger box and exited cleanly without dying -> reward learned interaction
+        for (auto const& [f, act] : m_activeTriggerSamples) {
+            m_ai.recordStep(f, act, !isAiControlling(), 0.45f, snap.x, snap.y);
+        }
+        m_activeTriggerSamples.clear();
     }
 }
 
@@ -385,6 +461,8 @@ DecisionResult Engine::evaluateStep(
         }
     }
 
+    updateTriggerHitboxes(snap, nearby);
+
     auto features = m_ai.extractFeatures(snap, nearby);
     float prob = m_ai.predictHoldProbability(features);
 
@@ -401,50 +479,51 @@ DecisionResult Engine::evaluateStep(
         ? (0.35f * prob + 0.65f * heuristicHold)
         : prob;
 
-    res.holdConfidence = std::clamp(blended, 0.f, 1.f);
+    // Adapt if AI has repeatedly died near this spot
+    float holdPenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 1);
+    float releasePenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 0);
+    blended = std::clamp(blended - holdPenalty + releasePenalty, 0.f, 1.f);
+
+    res.holdConfidence = blended;
     res.shouldHold = res.holdConfidence >= 0.52f;
 
-    // Build spaced prediction dots ahead of the player/AI (no path line)
-    constexpr int kDotCount = 12;
-    constexpr float kDotSpacingX = 34.f;
+    // Place dots horizontally in front of the player (no falling curve)
+    constexpr int kDotCount = 10;
+    constexpr float kDotSpacingX = 36.f;
     res.dots.reserve(kDotCount);
 
-    float curX = snap.x;
-    float curY = snap.y;
-    float curVelY = snap.velY;
-    float gravSign = snap.isUpsideDown ? 1.f : -1.f;
-
     for (int i = 1; i <= kDotCount; ++i) {
-        float dtStep = kDotSpacingX / snap.velX;
-        curX += kDotSpacingX;
-        curVelY += gravSign * 14.f * dtStep;
-        curY = std::clamp(curY + curVelY * dtStep * 10.f, snap.y - 160.f, snap.y + 160.f);
+        float dotX = snap.x + kDotSpacingX * static_cast<float>(i);
+        float dotY = snap.y;
 
         std::array<float, 8> f = features;
-        f[0] = std::clamp(curVelY / 18.f, -1.5f, 1.5f);
-        f[2] = std::clamp(features[2] + (static_cast<float>(i) / kDotCount) * 0.4f, 0.f, 1.f);
+        f[2] = std::clamp(features[2] + (static_cast<float>(i) / kDotCount) * 0.45f, 0.f, 1.f);
 
         float p = (m_ai.totalUpdates() < 120)
             ? (0.35f * m_ai.predictHoldProbability(f) + 0.65f * heuristicHold)
             : m_ai.predictHoldProbability(f);
 
+        p = std::clamp(p - m_ai.deathPenaltyAt(dotX, dotY, 1) + m_ai.deathPenaltyAt(dotX, dotY, 0), 0.f, 1.f);
+
         PredictionDot dot;
-        dot.x = curX;
-        dot.y = curY;
-        dot.probability = std::clamp(p, 0.f, 1.f);
-        dot.shouldJumpHere = dot.probability >= 0.55f;
+        dot.x = dotX;
+        dot.y = dotY;
+        dot.probability = p;
+        dot.shouldJumpHere = p >= 0.55f;
         res.dots.push_back(dot);
     }
 
     if (applyAiControl && player && !snap.isDead && !res.badHitboxDetected) {
         if (res.shouldHold != m_lastHoldState) {
-            applyJumpInput(playLayer, player, res.shouldHold);
+            applyJumpInput(player, res.shouldHold);
             m_lastHoldState = res.shouldHold;
         }
     }
 
     m_lastFeatures = features;
     m_lastAction = res.shouldHold ? 1 : 0;
+    m_lastX = snap.x;
+    m_lastY = snap.y;
     m_lastDecision = res;
     return res;
 }
@@ -461,15 +540,15 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
     if (m_badHitboxInAttempt) return;
 
     if (selfPlay) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.03f);
+        m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.03f, m_lastX, m_lastY);
     } else if (learnFromPlayer) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, true, 0.02f);
+        m_ai.recordStep(m_lastFeatures, m_lastAction, true, 0.02f, m_lastX, m_lastY);
     }
 }
 
 void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding) {
-    if (isAiControlling()) {
-        // Ignore / override manual player input while AI self-play is active
+    if (isAiControlling() && !m_applyingAiInput) {
+        // Block manual player controls while AI self-play is active
         return;
     }
 
@@ -482,12 +561,14 @@ void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bo
     snap.isHolding = holding;
     auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
     auto features = m_ai.extractFeatures(snap, nearby);
-    m_ai.recordStep(features, holding ? 1 : 0, true, 0.3f);
+    m_ai.recordStep(features, holding ? 1 : 0, true, 0.3f, snap.x, snap.y);
 }
 
 void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
+    m_activeTriggerSamples.clear();
+
     if (m_lastHoldState && player) {
-        applyJumpInput(PlayLayer::get(), player, false);
+        applyJumpInput(player, false);
         m_lastHoldState = false;
     }
 
@@ -503,11 +584,16 @@ void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
     bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
     if (!selfPlay && !learnFromPlayer) return;
 
+    if (died) {
+        m_ai.recordDeathSpot(m_lastX, m_lastY, m_lastAction);
+    }
+
     // Learn from both deaths (what not to do) and passes (positive reinforcement)
     m_ai.applyOutcomeReward(died ? -1.8f : 1.0f, 65);
 }
 
 void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
+    m_activeTriggerSamples.clear();
     m_spawnPos = CCPointZero;
     m_hasSpawnPos = false;
     if (m_badHitboxInAttempt) {
