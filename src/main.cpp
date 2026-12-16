@@ -293,7 +293,7 @@ private:
         char const* lines[] = {
             "- Dots stay ahead in front of player (no curve)",
             "- Blocks manual inputs while AI self-plays",
-            "- Adapts to repeated deaths at same spot",
+            "- Learns immediately on AI & player deaths",
             "- Rewards trigger boxes on clean exit only"
         };
 
@@ -463,6 +463,13 @@ class $modify(PathFinderPlayerObject, PlayerObject) {
                 eng.onPlayerInputChanged(pl, this, false);
             }
         }
+    }
+
+    void playerDestroyed(bool p0) {
+        if (auto pl = PlayLayer::get()) {
+            pathfinder::Engine::get().onPlayerDeath(pl, this);
+        }
+        PlayerObject::playerDestroyed(p0);
     }
 };
 
