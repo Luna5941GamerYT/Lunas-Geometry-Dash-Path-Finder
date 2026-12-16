@@ -9,8 +9,8 @@
 	"id": "luna5941gameryt.path-finder",
 	"name": "Path Finder",
 	"version": "v0.1.0",
-	"developer": "Luna5941GamerYT",
-	"description": "Pathfinding and trajectory calculation tool for Geometry Dash.",
+	"developer": "Luna5941",
+	"description": "Cross-platform pathfinding, hitbox scanning, and on-device Hold/Release AI for Geometry Dash.",
 	"repository": "https://github.com/Luna5941GamerYT/Lunas-Geometry-Dash-Path-Finder",
 	"settings": {
 		"enabled": {
@@ -36,6 +36,18 @@
 			"name": "Auto-Recalculate",
 			"description": "Automatically recalculate path when player state or portals change.",
 			"default": true
+		},
+		"ai-learn-player": {
+			"type": "bool",
+			"name": "Train AI from Player Inputs",
+			"description": "Record your gameplay states and hold/release actions to train the on-device AI.",
+			"default": true
+		},
+		"ai-self-play": {
+			"type": "bool",
+			"name": "AI Self-Play Training",
+			"description": "Let the AI control hold/release decisions and train from run outcomes.",
+			"default": false
 		}
 	}
 }
