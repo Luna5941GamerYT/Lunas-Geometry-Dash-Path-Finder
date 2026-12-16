@@ -334,9 +334,9 @@ void Engine::applyJumpInput(PlayLayer* playLayer, PlayerObject* player, bool hol
     if (!player) return;
     if (playLayer) {
         if (hold) {
-            playLayer->pushButton(1, true);
+            playLayer->GJBaseGameLayer::pushButton(1, true);
         } else {
-            playLayer->releaseButton(1, true);
+            playLayer->GJBaseGameLayer::releaseButton(1, true);
         }
     } else {
         if (hold) {
@@ -515,7 +515,7 @@ void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
 }
 
 void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
-    m_spawnPos = {0.f, 0.f};
+    m_spawnPos = CCPointZero;
     m_hasSpawnPos = false;
     if (m_badHitboxInAttempt) {
         m_ai.discardRecentSteps(90);
