@@ -100,9 +100,9 @@ public:
     float deathPenaltyAt(float x, float y, int candidateAction) const;
     void clearDeathSpots();
 
-    void applyOutcomeReward(float terminalReward, size_t recentSteps = 60);
+    void applyOutcomeReward(float terminalReward, size_t recentSteps = 75);
     void discardRecentSteps(size_t recentSteps = 90);
-    void trainBatch(size_t epochs = 6, float learningRate = 0.02f);
+    void trainBatch(size_t epochs = 8, float learningRate = 0.025f);
     void resetModel();
 
     size_t sampleCount() const { return m_buffer.size(); }
@@ -146,6 +146,7 @@ public:
 
     void onFrameTick(PlayLayer* playLayer, PlayerObject* player);
     void onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding);
+    void onPlayerDeath(PlayLayer* playLayer, PlayerObject* player);
     void onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died);
     void onLevelComplete(PlayLayer* playLayer, PlayerObject* player);
 
@@ -160,6 +161,7 @@ private:
     cocos2d::CCPoint m_spawnPos{0.f, 0.f};
     bool m_hasSpawnPos = false;
     bool m_badHitboxInAttempt = false;
+    bool m_deathLearnedThisAttempt = false;
     bool m_applyingAiInput = false;
     bool m_initialized = false;
     bool m_lastHoldState = false;
@@ -168,7 +170,6 @@ private:
     float m_lastX = 0.f;
     float m_lastY = 0.f;
 
-    // Tracks trigger/interactable boxes entered so we only reward when exited without dying
     std::vector<std::pair<std::array<float, 8>, int>> m_activeTriggerSamples;
 };
 
