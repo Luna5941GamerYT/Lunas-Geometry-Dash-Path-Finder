@@ -45,24 +45,14 @@ HitboxCategory Engine::classifyObject(GameObject* obj) const {
 
         case GameObjectType::Solid:
         case GameObjectType::Slope:
-        case GameObjectType::HazardSlope:
             return HitboxCategory::Solid;
 
         case GameObjectType::YellowJumpPad:
         case GameObjectType::PinkJumpPad:
         case GameObjectType::RedJumpPad:
         case GameObjectType::GravityPad:
-        case GameObjectType::YellowJumpOrb:
-        case GameObjectType::PinkJumpOrb:
-        case GameObjectType::RedJumpOrb:
-        case GameObjectType::GreenOrb:
-        case GameObjectType::BlueOrb:
-        case GameObjectType::BlackOrb:
         case GameObjectType::TeleportPortal:
-        case GameObjectType::GravityPortal:
-        case GameObjectType::MirrorPortal:
         case GameObjectType::DualPortal:
-        case GameObjectType::PlayerSpeed:
         case GameObjectType::CubePortal:
         case GameObjectType::ShipPortal:
         case GameObjectType::BallPortal:
@@ -105,9 +95,7 @@ std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
     if (!playLayer || !playLayer->m_objects) return result;
 
     result.reserve(64);
-    CCObject* item = nullptr;
-    CCARRAY_FOREACH(playLayer->m_objects, item) {
-        auto obj = typeinfo_cast<GameObject*>(item);
+    for (auto obj : CCArrayExt<GameObject*>(playLayer->m_objects)) {
         if (!obj) continue;
 
         float dx = obj->getPositionX() - player.x;
@@ -228,7 +216,8 @@ void OnDeviceAI::resetModel() {
 }
 
 std::filesystem::path OnDeviceAI::modelFilePath() const {
-    return Mod::get()->getSaveDir() / "pathfinder_ai_model.bin";
+    auto saveDir = Mod::get()->getSaveDir();
+    return std::filesystem::path(std::string(saveDir.string())) / "pathfinder_ai_model.bin";
 }
 
 void OnDeviceAI::saveToDisk() const {
@@ -317,7 +306,7 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
     if (!playLayer || !player) return;
 
     bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
-    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
+    bool learnFromPlayer = Mod::get()->getPushButton ? false : Mod::get()->getSettingValue<bool>("ai-learn-player");
 
     evaluateStep(playLayer, player, selfPlay);
 
