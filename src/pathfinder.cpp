@@ -306,7 +306,7 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
     if (!playLayer || !player) return;
 
     bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
-    bool learnFromPlayer = Mod::get()->getPushButton ? false : Mod::get()->getSettingValue<bool>("ai-learn-player");
+    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
 
     evaluateStep(playLayer, player, selfPlay);
 
