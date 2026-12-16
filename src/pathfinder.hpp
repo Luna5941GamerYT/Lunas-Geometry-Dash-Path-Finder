@@ -12,6 +12,7 @@ enum class HitboxCategory {
     Hazard,
     Solid,
     Interactable,
+    SpawnAntiCheat,
     Other
 };
 
@@ -37,10 +38,11 @@ struct NearbyObjectInfo {
     HitboxCategory category = HitboxCategory::Other;
 };
 
-struct JumpMarker {
+struct PredictionDot {
     float x = 0.f;
     float y = 0.f;
-    float confidence = 0.5f;
+    bool shouldJumpHere = false;
+    float probability = 0.5f;
 };
 
 struct DecisionResult {
@@ -50,8 +52,8 @@ struct DecisionResult {
     int nearestSolids = 0;
     int nearestInteractables = 0;
     int nearestOther = 0;
-    std::vector<cocos2d::CCPoint> pathPoints;
-    std::vector<JumpMarker> jumpMarkers;
+    bool badHitboxDetected = false;
+    std::vector<PredictionDot> dots;
     std::vector<NearbyObjectInfo> hitboxes;
 };
 
@@ -82,8 +84,9 @@ public:
         float stepReward
     );
 
-    void applyOutcomeReward(float terminalReward, size_t recentSteps = 45);
-    void trainBatch(size_t epochs = 4, float learningRate = 0.015f);
+    void applyOutcomeReward(float terminalReward, size_t recentSteps = 60);
+    void discardRecentSteps(size_t recentSteps = 90);
+    void trainBatch(size_t epochs = 6, float learningRate = 0.02f);
     void resetModel();
 
     size_t sampleCount() const { return m_buffer.size(); }
@@ -96,18 +99,19 @@ private:
     float m_bias = 0.f;
     size_t m_updates = 0;
     std::vector<ExperienceSample> m_buffer;
-    static constexpr size_t kMaxBuffer = 4096;
+    static constexpr size_t kMaxBuffer = 8192;
 };
 
 class Engine {
 public:
     static Engine& get();
 
-    HitboxCategory classifyObject(GameObject* obj) const;
+    HitboxCategory classifyObject(GameObject* obj, cocos2d::CCPoint spawnPos) const;
     PlayerSnapshot capturePlayer(PlayerObject* player) const;
     std::vector<NearbyObjectInfo> scanNearbyObjects(
         PlayLayer* playLayer,
         PlayerSnapshot const& player,
+        cocos2d::CCPoint spawnPos,
         float lookAheadX = 420.f,
         float rangeY = 260.f
     ) const;
@@ -115,20 +119,27 @@ public:
     DecisionResult evaluateStep(
         PlayLayer* playLayer,
         PlayerObject* player,
-        bool useAiPolicy
+        bool applyAiControl
     );
 
     DecisionResult const& lastDecision() const { return m_lastDecision; }
+    bool isAiControlling() const;
 
     void onFrameTick(PlayLayer* playLayer, PlayerObject* player);
     void onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding);
     void onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died);
+    void onLevelComplete(PlayLayer* playLayer, PlayerObject* player);
 
     OnDeviceAI& ai() { return m_ai; }
 
 private:
+    void applyJumpInput(PlayLayer* playLayer, PlayerObject* player, bool hold);
+
     OnDeviceAI m_ai;
     DecisionResult m_lastDecision;
+    cocos2d::CCPoint m_spawnPos{0.f, 0.f};
+    bool m_hasSpawnPos = false;
+    bool m_badHitboxInAttempt = false;
     bool m_initialized = false;
     bool m_lastHoldState = false;
     std::array<float, 8> m_lastFeatures{};
