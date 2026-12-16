@@ -252,7 +252,7 @@ void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
             : 0.f;
         m_buffer[i].reward += (terminalReward - spotPenalty) * weight;
     }
-    trainBatch(6, 0.02f);
+    trainBatch(8, 0.025f);
     saveToDisk();
 }
 
@@ -385,8 +385,7 @@ void Engine::applyJumpInput(PlayerObject* player, bool hold) {
 }
 
 void Engine::updateTriggerHitboxes(PlayerSnapshot const& snap, std::vector<NearbyObjectInfo> const& nearby) {
-    if (m_badHitboxInAttempt || snap.isDead) {
-        // Player died or hit a bad hitbox inside a trigger box -> do not reward trigger entry
+    if (snap.isDead) {
         m_activeTriggerSamples.clear();
         return;
     }
@@ -408,7 +407,6 @@ void Engine::updateTriggerHitboxes(PlayerSnapshot const& snap, std::vector<Nearb
     if (insideAnyTrigger) {
         m_activeTriggerSamples.emplace_back(m_lastFeatures, m_lastAction);
     } else if (!m_activeTriggerSamples.empty()) {
-        // Entered trigger box and exited cleanly without dying -> reward learned interaction
         for (auto const& [f, act] : m_activeTriggerSamples) {
             m_ai.recordStep(f, act, !isAiControlling(), 0.45f, snap.x, snap.y);
         }
@@ -444,7 +442,6 @@ DecisionResult Engine::evaluateStep(
                     CCRect objBox{obj.x - obj.width * 0.5f, obj.y - obj.height * 0.5f, obj.width, obj.height};
                     if (rectsOverlap(playerBox, objBox)) {
                         res.badHitboxDetected = true;
-                        m_badHitboxInAttempt = true;
                     }
                 }
                 break;
@@ -479,7 +476,6 @@ DecisionResult Engine::evaluateStep(
         ? (0.35f * prob + 0.65f * heuristicHold)
         : prob;
 
-    // Adapt if AI has repeatedly died near this spot
     float holdPenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 1);
     float releasePenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 0);
     blended = std::clamp(blended - holdPenalty + releasePenalty, 0.f, 1.f);
@@ -513,7 +509,7 @@ DecisionResult Engine::evaluateStep(
         res.dots.push_back(dot);
     }
 
-    if (applyAiControl && player && !snap.isDead && !res.badHitboxDetected) {
+    if (applyAiControl && player && !snap.isDead) {
         if (res.shouldHold != m_lastHoldState) {
             applyJumpInput(player, res.shouldHold);
             m_lastHoldState = res.shouldHold;
@@ -532,12 +528,17 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     if (!playLayer || !player) return;
 
+    // Reset per-attempt learning guard when player spawns near start
+    auto pos = player->getPosition();
+    if (m_hasSpawnPos && std::hypot(pos.x - m_spawnPos.x, pos.y - m_spawnPos.y) < 12.f) {
+        m_deathLearnedThisAttempt = false;
+        m_badHitboxInAttempt = false;
+    }
+
     bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
     bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
 
     evaluateStep(playLayer, player, selfPlay);
-
-    if (m_badHitboxInAttempt) return;
 
     if (selfPlay) {
         m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.03f, m_lastX, m_lastY);
@@ -548,14 +549,13 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
 
 void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding) {
     if (isAiControlling() && !m_applyingAiInput) {
-        // Block manual player controls while AI self-play is active
         return;
     }
 
     m_lastHoldState = holding;
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     if (!Mod::get()->getSettingValue<bool>("ai-learn-player")) return;
-    if (!playLayer || !player || m_badHitboxInAttempt) return;
+    if (!playLayer || !player) return;
 
     auto snap = capturePlayer(player);
     snap.isHolding = holding;
@@ -564,19 +564,33 @@ void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bo
     m_ai.recordStep(features, holding ? 1 : 0, true, 0.3f, snap.x, snap.y);
 }
 
-void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
+void Engine::onPlayerDeath(PlayLayer*, PlayerObject* player) {
     m_activeTriggerSamples.clear();
-
     if (m_lastHoldState && player) {
         applyJumpInput(player, false);
         m_lastHoldState = false;
     }
 
-    if (m_badHitboxInAttempt) {
-        // Disregard runs that hit a bad hitbox / seem cheated
-        m_ai.discardRecentSteps(90);
-        m_badHitboxInAttempt = false;
-        return;
+    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+    bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
+    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
+    if (!selfPlay && !learnFromPlayer) return;
+
+    if (m_deathLearnedThisAttempt) return;
+    m_deathLearnedThisAttempt = true;
+
+    float deathX = player ? player->getPositionX() : m_lastX;
+    float deathY = player ? player->getPositionY() : m_lastY;
+    m_ai.recordDeathSpot(deathX, deathY, m_lastAction);
+    m_ai.applyOutcomeReward(-2.0f, 80);
+}
+
+void Engine::onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died) {
+    m_activeTriggerSamples.clear();
+
+    if (m_lastHoldState && player) {
+        applyJumpInput(player, false);
+        m_lastHoldState = false;
     }
 
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
@@ -585,22 +599,21 @@ void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
     if (!selfPlay && !learnFromPlayer) return;
 
     if (died) {
-        m_ai.recordDeathSpot(m_lastX, m_lastY, m_lastAction);
+        onPlayerDeath(playLayer, player);
+    } else if (!m_deathLearnedThisAttempt && !m_badHitboxInAttempt) {
+        m_ai.applyOutcomeReward(1.0f, 65);
     }
 
-    // Learn from both deaths (what not to do) and passes (positive reinforcement)
-    m_ai.applyOutcomeReward(died ? -1.8f : 1.0f, 65);
+    m_deathLearnedThisAttempt = false;
+    m_badHitboxInAttempt = false;
 }
 
 void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
     m_activeTriggerSamples.clear();
     m_spawnPos = CCPointZero;
     m_hasSpawnPos = false;
-    if (m_badHitboxInAttempt) {
-        m_ai.discardRecentSteps(90);
-        m_badHitboxInAttempt = false;
-        return;
-    }
+    m_deathLearnedThisAttempt = false;
+    m_badHitboxInAttempt = false;
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     m_ai.applyOutcomeReward(1.5f, 90);
 }
