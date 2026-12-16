@@ -1,5 +1,6 @@
 #include "pathfinder.hpp"
 #include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -185,7 +186,6 @@ private:
         stats->setPosition({0.f, 2.f});
         m_contentContainer->addChild(stats);
 
-        // Recommendation summary for good results
         std::string recText = ai.totalUpdates() < 300
             ? "Rec: Train 300+ updates & 500+ samples for steady jumps"
             : (ai.totalUpdates() < 1000
@@ -291,10 +291,10 @@ private:
         m_contentContainer->addChild(header);
 
         char const* lines[] = {
-            "- Jump prediction dots ahead (no path line)",
-            "- Self-play controls player & locks manual input",
-            "- Ignores spawn anti-cheat hitbox (drawn black)",
-            "- Learns on passes & deaths + AI export/import"
+            "- Dots stay ahead in front of player (no curve)",
+            "- Blocks manual inputs while AI self-plays",
+            "- Adapts to repeated deaths at same spot",
+            "- Rewards trigger boxes on clean exit only"
         };
 
         float y = 12.f;
@@ -428,28 +428,39 @@ class $modify(PathFinderPauseLayer, PauseLayer) {
     }
 };
 
+class $modify(PathFinderGameLayer, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (down && isPlayer1 && pathfinder::Engine::get().isAiControlling() && !pathfinder::Engine::get().isApplyingAiInput()) {
+            // Block manual player button presses while AI self-play controls gameplay
+            return;
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
 class $modify(PathFinderPlayerObject, PlayerObject) {
     void pushButton(PlayerButton button) {
-        if (button == PlayerButton::Jump && pathfinder::Engine::get().isAiControlling()) {
-            // Block manual player controls when AI self-play is active
+        auto& eng = pathfinder::Engine::get();
+        if (button == PlayerButton::Jump && eng.isAiControlling() && !eng.isApplyingAiInput()) {
             return;
         }
         PlayerObject::pushButton(button);
         if (button == PlayerButton::Jump) {
             if (auto pl = PlayLayer::get()) {
-                pathfinder::Engine::get().onPlayerInputChanged(pl, this, true);
+                eng.onPlayerInputChanged(pl, this, true);
             }
         }
     }
 
     void releaseButton(PlayerButton button) {
-        if (button == PlayerButton::Jump && pathfinder::Engine::get().isAiControlling()) {
+        auto& eng = pathfinder::Engine::get();
+        if (button == PlayerButton::Jump && eng.isAiControlling() && !eng.isApplyingAiInput()) {
             return;
         }
         PlayerObject::releaseButton(button);
         if (button == PlayerButton::Jump) {
             if (auto pl = PlayLayer::get()) {
-                pathfinder::Engine::get().onPlayerInputChanged(pl, this, false);
+                eng.onPlayerInputChanged(pl, this, false);
             }
         }
     }
@@ -479,11 +490,11 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
 
         auto const& decision = pathfinder::Engine::get().lastDecision();
 
-        // Draw prediction dots ahead of the AI (changing color when it should jump there)
+        // Dots placed ahead in front of the player (no path line or falling curve)
         if (Mod::get()->getSettingValue<bool>("show-path")) {
             for (auto const& dot : decision.dots) {
                 ccColor4F dotColor = dot.shouldJumpHere
-                    ? ccColor4F{0.2f, 1.0f, 0.45f, 0.95f}  // Bright green/yellow-green where AI should jump
+                    ? ccColor4F{0.2f, 1.0f, 0.45f, 0.95f}  // Bright green where AI should jump
                     : ccColor4F{0.45f, 0.75f, 1.0f, 0.55f}; // Soft blue where no jump is needed
 
                 float radius = dot.shouldJumpHere ? 6.f : 4.f;
