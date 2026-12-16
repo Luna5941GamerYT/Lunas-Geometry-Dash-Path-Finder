@@ -137,14 +137,14 @@ private:
 
     void addToggle(CCMenu* menu, char const* labelText, char const* settingKey, float y) {
         auto label = CCLabelBMFont::create(labelText, "bigFont.fnt");
-        label->setScale(0.35f);
+        label->setScale(0.34f);
         label->setAnchorPoint({0.f, 0.5f});
-        label->setPosition({-145.f, y});
+        label->setPosition({-148.f, y});
         menu->addChild(label);
 
         bool current = Mod::get()->getSettingValue<bool>(settingKey);
         auto statusLabel = CCLabelBMFont::create(current ? "ON" : "OFF", "bigFont.fnt");
-        statusLabel->setScale(0.35f);
+        statusLabel->setScale(0.34f);
         statusLabel->setColor(current ? ccColor3B{80, 255, 120} : ccColor3B{255, 95, 95});
 
         auto btn = CCMenuItemSpriteExtra::create(
@@ -153,7 +153,7 @@ private:
             menu_selector(PathFinderSettingsLayer::onToggle)
         );
         btn->setUserObject(CCString::create(settingKey));
-        btn->setPosition({130.f, y});
+        btn->setPosition({132.f, y});
         menu->addChild(btn);
     }
 
@@ -163,8 +163,8 @@ private:
         m_contentContainer->addChild(menu);
 
         addToggle(menu, "Enable Path Finder", "enabled", 34.f);
-        addToggle(menu, "Show Calculated Path", "show-path", 10.f);
-        addToggle(menu, "Highlight Obstacles", "show-hitboxes", -14.f);
+        addToggle(menu, "Show Jump Dots", "show-path", 10.f);
+        addToggle(menu, "Highlight Hitboxes", "show-hitboxes", -14.f);
         addToggle(menu, "Auto-Recalculate", "auto-recalculate", -38.f);
     }
 
@@ -173,46 +173,59 @@ private:
         menu->setPosition({0.f, 0.f});
         m_contentContainer->addChild(menu);
 
-        addToggle(menu, "Learn From Player", "ai-learn-player", 38.f);
-        addToggle(menu, "AI Self-Play", "ai-self-play", 16.f);
+        addToggle(menu, "Learn From Player", "ai-learn-player", 40.f);
+        addToggle(menu, "AI Self-Play", "ai-self-play", 20.f);
 
         auto const& ai = pathfinder::Engine::get().ai();
         auto stats = CCLabelBMFont::create(
             fmt::format("Samples: {} | Updates: {}", ai.sampleCount(), ai.totalUpdates()).c_str(),
             "chatFont.fnt"
         );
-        stats->setScale(0.6f);
-        stats->setPosition({0.f, -6.f});
+        stats->setScale(0.58f);
+        stats->setPosition({0.f, 2.f});
         m_contentContainer->addChild(stats);
 
+        // Recommendation summary for good results
+        std::string recText = ai.totalUpdates() < 300
+            ? "Rec: Train 300+ updates & 500+ samples for steady jumps"
+            : (ai.totalUpdates() < 1000
+                ? "Rec: Good start! 1000+ updates improves tough timings"
+                : "Rec: Strong training data reached across attempts");
+
+        auto recLabel = CCLabelBMFont::create(recText.c_str(), "chatFont.fnt");
+        recLabel->setScale(0.52f);
+        recLabel->setColor(ai.totalUpdates() >= 300 ? ccColor3B{120, 255, 160} : ccColor3B{255, 215, 110});
+        recLabel->setPosition({0.f, -15.f});
+        m_contentContainer->addChild(recLabel);
+
         auto exportSpr = ButtonSprite::create("Export AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
-        exportSpr->setScale(0.45f);
+        exportSpr->setScale(0.44f);
         auto exportBtn = CCMenuItemSpriteExtra::create(
             exportSpr, this, menu_selector(PathFinderSettingsLayer::onExportAI)
         );
-        exportBtn->setPosition({-88.f, -32.f});
+        exportBtn->setPosition({-90.f, -38.f});
         menu->addChild(exportBtn);
 
         auto importSpr = ButtonSprite::create("Import AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
-        importSpr->setScale(0.45f);
+        importSpr->setScale(0.44f);
         auto importBtn = CCMenuItemSpriteExtra::create(
             importSpr, this, menu_selector(PathFinderSettingsLayer::onImportAI)
         );
-        importBtn->setPosition({0.f, -32.f});
+        importBtn->setPosition({0.f, -38.f});
         menu->addChild(importBtn);
 
         auto resetSpr = ButtonSprite::create("Reset AI", "goldFont.fnt", "GJ_button_01.png", 0.6f);
-        resetSpr->setScale(0.45f);
+        resetSpr->setScale(0.44f);
         auto resetBtn = CCMenuItemSpriteExtra::create(
             resetSpr, this, menu_selector(PathFinderSettingsLayer::onResetAI)
         );
-        resetBtn->setPosition({88.f, -32.f});
+        resetBtn->setPosition({90.f, -38.f});
         menu->addChild(resetBtn);
 
-        m_statusNote = CCLabelBMFont::create("Save file: pathfinder_ai_export.txt", "chatFont.fnt");
-        m_statusNote->setScale(0.55f);
+        m_statusNote = CCLabelBMFont::create("Save: pathfinder_ai_export.txt", "chatFont.fnt");
+        m_statusNote->setScale(0.52f);
         m_statusNote->setColor({180, 220, 255});
-        m_statusNote->setPosition({0.f, -58.f});
+        m_statusNote->setPosition({0.f, -62.f});
         m_contentContainer->addChild(m_statusNote);
     }
 
@@ -259,7 +272,7 @@ private:
         authorLine->setPosition({0.f, 8.f});
         m_contentContainer->addChild(authorLine);
 
-        auto descLine = CCLabelBMFont::create("Path guide, jump dots, hitboxes & AI", "chatFont.fnt");
+        auto descLine = CCLabelBMFont::create("Jump dots, hitbox scanner & Hold/Release AI", "chatFont.fnt");
         descLine->setScale(0.65f);
         descLine->setPosition({0.f, -20.f});
         m_contentContainer->addChild(descLine);
@@ -278,10 +291,10 @@ private:
         m_contentContainer->addChild(header);
 
         char const* lines[] = {
-            "- Added live path line & jump prediction dots",
-            "- Added hitbox scanner & obstacle highlights",
-            "- Added AI export/import & wipe confirmation",
-            "- Added player learning & self-play training"
+            "- Jump prediction dots ahead (no path line)",
+            "- Self-play controls player & locks manual input",
+            "- Ignores spawn anti-cheat hitbox (drawn black)",
+            "- Learns on passes & deaths + AI export/import"
         };
 
         float y = 12.f;
@@ -417,6 +430,10 @@ class $modify(PathFinderPauseLayer, PauseLayer) {
 
 class $modify(PathFinderPlayerObject, PlayerObject) {
     void pushButton(PlayerButton button) {
+        if (button == PlayerButton::Jump && pathfinder::Engine::get().isAiControlling()) {
+            // Block manual player controls when AI self-play is active
+            return;
+        }
         PlayerObject::pushButton(button);
         if (button == PlayerButton::Jump) {
             if (auto pl = PlayLayer::get()) {
@@ -426,6 +443,9 @@ class $modify(PathFinderPlayerObject, PlayerObject) {
     }
 
     void releaseButton(PlayerButton button) {
+        if (button == PlayerButton::Jump && pathfinder::Engine::get().isAiControlling()) {
+            return;
+        }
         PlayerObject::releaseButton(button);
         if (button == PlayerButton::Jump) {
             if (auto pl = PlayLayer::get()) {
@@ -459,31 +479,19 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
 
         auto const& decision = pathfinder::Engine::get().lastDecision();
 
-        // Draw predicted path line + jump prediction dots
-        if (Mod::get()->getSettingValue<bool>("show-path") && decision.pathPoints.size() >= 2) {
-            ccColor4F lineColor = decision.shouldHold
-                ? ccColor4F{0.25f, 1.0f, 0.55f, 0.9f}
-                : ccColor4F{0.35f, 0.75f, 1.0f, 0.9f};
+        // Draw prediction dots ahead of the AI (changing color when it should jump there)
+        if (Mod::get()->getSettingValue<bool>("show-path")) {
+            for (auto const& dot : decision.dots) {
+                ccColor4F dotColor = dot.shouldJumpHere
+                    ? ccColor4F{0.2f, 1.0f, 0.45f, 0.95f}  // Bright green/yellow-green where AI should jump
+                    : ccColor4F{0.45f, 0.75f, 1.0f, 0.55f}; // Soft blue where no jump is needed
 
-            for (size_t i = 0; i + 1 < decision.pathPoints.size(); ++i) {
-                dn->drawSegment(
-                    decision.pathPoints[i],
-                    decision.pathPoints[i + 1],
-                    2.2f,
-                    lineColor
-                );
-            }
-
-            for (auto const& marker : decision.jumpMarkers) {
-                dn->drawDot(
-                    {marker.x, marker.y},
-                    5.5f,
-                    ccColor4F{1.0f, 0.85f, 0.15f, 0.95f}
-                );
+                float radius = dot.shouldJumpHere ? 6.f : 4.f;
+                dn->drawDot({dot.x, dot.y}, radius, dotColor);
             }
         }
 
-        // Draw categorized hitboxes around the player
+        // Draw categorized hitboxes (spawn anti-cheat hitbox drawn black)
         if (Mod::get()->getSettingValue<bool>("show-hitboxes")) {
             for (auto const& hb : decision.hitboxes) {
                 float hw = std::max(6.f, hb.width * 0.5f);
@@ -493,6 +501,9 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
 
                 ccColor4F boxColor{0.7f, 0.7f, 0.7f, 0.45f};
                 switch (hb.category) {
+                    case pathfinder::HitboxCategory::SpawnAntiCheat:
+                        boxColor = {0.0f, 0.0f, 0.0f, 0.95f};
+                        break;
                     case pathfinder::HitboxCategory::Hazard:
                         boxColor = {1.0f, 0.25f, 0.25f, 0.75f};
                         break;
@@ -537,5 +548,10 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
         pathfinder::Engine::get().onAttemptReset(this, this->m_player1, died);
         PlayLayer::resetLevel();
         redrawOverlay();
+    }
+
+    void levelComplete() {
+        pathfinder::Engine::get().onLevelComplete(this, this->m_player1);
+        PlayLayer::levelComplete();
     }
 };
