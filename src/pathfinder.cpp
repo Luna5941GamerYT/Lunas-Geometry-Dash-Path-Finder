@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <sstream>
 
 using namespace geode::prelude;
 
@@ -25,6 +24,11 @@ namespace {
         if (player->m_isSwing) return 7;
         return 0;
     }
+
+    bool rectsOverlap(cocos2d::CCRect const& a, cocos2d::CCRect const& b) {
+        return a.getMinX() <= b.getMaxX() && a.getMaxX() >= b.getMinX() &&
+               a.getMinY() <= b.getMaxY() && a.getMaxY() >= b.getMinY();
+    }
 }
 
 Engine& Engine::get() {
@@ -36,8 +40,20 @@ Engine& Engine::get() {
     return instance;
 }
 
-HitboxCategory Engine::classifyObject(GameObject* obj) const {
+bool Engine::isAiControlling() const {
+    return Mod::get()->getSettingValue<bool>("enabled") &&
+           Mod::get()->getSettingValue<bool>("ai-self-play");
+}
+
+HitboxCategory Engine::classifyObject(GameObject* obj, CCPoint spawnPos) const {
     if (!obj) return HitboxCategory::Other;
+
+    // Ignore RobTop's spawn anti-cheat hitbox marker near the player spawn point
+    if (m_hasSpawnPos && std::hypot(obj->getPositionX() - spawnPos.x, obj->getPositionY() - spawnPos.y) < 36.f) {
+        if (obj->m_objectType == GameObjectType::Hazard || obj->m_objectType == GameObjectType::AnimatedHazard) {
+            return HitboxCategory::SpawnAntiCheat;
+        }
+    }
 
     switch (obj->m_objectType) {
         case GameObjectType::Hazard:
@@ -77,7 +93,7 @@ PlayerSnapshot Engine::capturePlayer(PlayerObject* player) const {
     snap.x = pos.x;
     snap.y = pos.y;
     snap.velY = static_cast<float>(player->m_yVelocity);
-    snap.velX = std::max(180.f, player->m_playerSpeed * 311.58f);
+    snap.velX = std::max(200.f, player->m_playerSpeed * 311.58f);
     snap.isGrounded = player->m_isOnGround;
     snap.isUpsideDown = player->m_isUpsideDown;
     snap.isDead = player->m_isDead;
@@ -89,6 +105,7 @@ PlayerSnapshot Engine::capturePlayer(PlayerObject* player) const {
 std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
     PlayLayer* playLayer,
     PlayerSnapshot const& player,
+    CCPoint spawnPos,
     float lookAheadX,
     float rangeY
 ) const {
@@ -102,7 +119,7 @@ std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
         float objX = obj->getPositionX();
         float objY = obj->getPositionY();
         float dx = objX - player.x;
-        if (dx < -60.f || dx > lookAheadX) continue;
+        if (dx < -80.f || dx > lookAheadX) continue;
 
         float dy = objY - player.y;
         if (std::abs(dy) > rangeY) continue;
@@ -115,7 +132,7 @@ std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
         info.relY = dy;
         info.width = rect.size.width;
         info.height = rect.size.height;
-        info.category = classifyObject(obj);
+        info.category = classifyObject(obj, spawnPos);
         result.push_back(info);
     }
     return result;
@@ -131,7 +148,9 @@ std::array<float, 8> OnDeviceAI::extractFeatures(
     float minInteractableDist = 420.f;
 
     for (auto const& obj : nearby) {
+        if (obj.category == HitboxCategory::SpawnAntiCheat) continue;
         if (obj.relX < -15.f) continue;
+
         float dist = std::hypot(obj.relX, obj.relY);
         if (obj.category == HitboxCategory::Hazard && dist < minHazardDist) {
             minHazardDist = dist;
@@ -180,6 +199,12 @@ void OnDeviceAI::recordStep(
     m_buffer.push_back(sample);
 }
 
+void OnDeviceAI::discardRecentSteps(size_t recentSteps) {
+    if (m_buffer.empty() || recentSteps == 0) return;
+    size_t count = std::min(recentSteps, m_buffer.size());
+    m_buffer.erase(m_buffer.end() - count, m_buffer.end());
+}
+
 void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
     if (m_buffer.empty()) return;
     size_t start = m_buffer.size() > recentSteps ? m_buffer.size() - recentSteps : 0;
@@ -187,7 +212,7 @@ void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
         float weight = static_cast<float>(i - start + 1) / static_cast<float>(m_buffer.size() - start);
         m_buffer[i].reward += terminalReward * weight;
     }
-    trainBatch(4, 0.015f);
+    trainBatch(6, 0.02f);
     saveToDisk();
 }
 
@@ -305,87 +330,122 @@ bool OnDeviceAI::importFromFile() {
     return true;
 }
 
+void Engine::applyJumpInput(PlayLayer* playLayer, PlayerObject* player, bool hold) {
+    if (!player) return;
+    if (playLayer) {
+        if (hold) {
+            playLayer->pushButton(1, true);
+        } else {
+            playLayer->releaseButton(1, true);
+        }
+    } else {
+        if (hold) {
+            player->pushButton(PlayerButton::Jump);
+        } else {
+            player->releaseButton(PlayerButton::Jump);
+        }
+    }
+}
+
 DecisionResult Engine::evaluateStep(
     PlayLayer* playLayer,
     PlayerObject* player,
-    bool useAiPolicy
+    bool applyAiControl
 ) {
     DecisionResult res;
+    if (!m_hasSpawnPos && player) {
+        m_spawnPos = player->getPosition();
+        m_hasSpawnPos = true;
+    }
+
     auto snap = capturePlayer(player);
-    auto nearby = scanNearbyObjects(playLayer, snap);
+    auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
     res.hitboxes = nearby;
+
+    CCRect playerBox{snap.x - 10.f, snap.y - 10.f, 20.f, 20.f};
+    if (player) {
+        playerBox = player->getObjectRect();
+    }
 
     for (auto const& obj : nearby) {
         switch (obj.category) {
-            case HitboxCategory::Hazard: ++res.nearestHazards; break;
-            case HitboxCategory::Solid: ++res.nearestSolids; break;
-            case HitboxCategory::Interactable: ++res.nearestInteractables; break;
-            case HitboxCategory::Other: ++res.nearestOther; break;
+            case HitboxCategory::Hazard:
+                ++res.nearestHazards;
+                if (obj.width > 1.f && obj.height > 1.f) {
+                    CCRect objBox{obj.x - obj.width * 0.5f, obj.y - obj.height * 0.5f, obj.width, obj.height};
+                    if (rectsOverlap(playerBox, objBox)) {
+                        res.badHitboxDetected = true;
+                        m_badHitboxInAttempt = true;
+                    }
+                }
+                break;
+            case HitboxCategory::Solid:
+                ++res.nearestSolids;
+                break;
+            case HitboxCategory::Interactable:
+                ++res.nearestInteractables;
+                break;
+            case HitboxCategory::SpawnAntiCheat:
+            case HitboxCategory::Other:
+                ++res.nearestOther;
+                break;
         }
     }
 
     auto features = m_ai.extractFeatures(snap, nearby);
     float prob = m_ai.predictHoldProbability(features);
 
-    float heuristicHold = 0.5f;
-    if (snap.isGrounded && features[2] > 0.35f) {
-        heuristicHold = 0.8f;
-    } else if (snap.gamemodeId == 4) {
-        heuristicHold = (features[1] > 0.f) ? 0.75f : 0.25f;
+    float heuristicHold = 0.2f;
+    if (snap.isGrounded && features[2] > 0.25f) {
+        heuristicHold = 0.85f;
+    } else if (snap.gamemodeId == 1 /* Ship */ || snap.gamemodeId == 4 /* Wave */) {
+        heuristicHold = (features[1] > 0.f) ? 0.78f : 0.22f;
+    } else if (features[4] > 0.45f && !snap.isGrounded) {
+        heuristicHold = 0.72f;
     }
 
-    float blended = (m_ai.totalUpdates() < 64)
-        ? (0.5f * prob + 0.5f * heuristicHold)
+    float blended = (m_ai.totalUpdates() < 120)
+        ? (0.35f * prob + 0.65f * heuristicHold)
         : prob;
 
     res.holdConfidence = std::clamp(blended, 0.f, 1.f);
-    res.shouldHold = res.holdConfidence >= 0.5f;
+    res.shouldHold = res.holdConfidence >= 0.52f;
 
-    // Lightweight visual path guide & predicted jump markers without full physics stepping
-    constexpr int kSteps = 18;
-    constexpr float kStepDt = 0.025f;
-    res.pathPoints.reserve(kSteps + 1);
+    // Build spaced prediction dots ahead of the player/AI (no path line)
+    constexpr int kDotCount = 12;
+    constexpr float kDotSpacingX = 34.f;
+    res.dots.reserve(kDotCount);
 
-    float px = snap.x;
-    float py = snap.y;
-    float pyVel = snap.velY;
-    float gravDir = snap.isUpsideDown ? 1.f : -1.f;
-    bool prevPredictedHold = m_lastHoldState;
+    float curX = snap.x;
+    float curY = snap.y;
+    float curVelY = snap.velY;
+    float gravSign = snap.isUpsideDown ? 1.f : -1.f;
 
-    res.pathPoints.emplace_back(px, py);
+    for (int i = 1; i <= kDotCount; ++i) {
+        float dtStep = kDotSpacingX / snap.velX;
+        curX += kDotSpacingX;
+        curVelY += gravSign * 14.f * dtStep;
+        curY = std::clamp(curY + curVelY * dtStep * 10.f, snap.y - 160.f, snap.y + 160.f);
 
-    for (int s = 1; s <= kSteps; ++s) {
-        float tNorm = static_cast<float>(s) / static_cast<float>(kSteps);
-        px += snap.velX * kStepDt;
+        std::array<float, 8> f = features;
+        f[0] = std::clamp(curVelY / 18.f, -1.5f, 1.5f);
+        f[2] = std::clamp(features[2] + (static_cast<float>(i) / kDotCount) * 0.4f, 0.f, 1.f);
 
-        // Gentle visual curve estimate based on vertical velocity & hold bias
-        float holdPull = res.shouldHold ? 95.f : -45.f;
-        pyVel += (gravDir * 22.f + holdPull * (res.shouldHold ? 0.12f : 0.05f)) * kStepDt;
-        py += pyVel * kStepDt * 12.f;
+        float p = (m_ai.totalUpdates() < 120)
+            ? (0.35f * m_ai.predictHoldProbability(f) + 0.65f * heuristicHold)
+            : m_ai.predictHoldProbability(f);
 
-        res.pathPoints.emplace_back(px, py);
-
-        // Estimate probability along lookahead and place a jump dot on hold transitions
-        std::array<float, 8> stepFeatures = features;
-        stepFeatures[0] = std::clamp(pyVel / 18.f, -1.5f, 1.5f);
-        stepFeatures[2] = std::clamp(features[2] + tNorm * 0.35f, 0.f, 1.f);
-        float stepProb = (m_ai.totalUpdates() < 64)
-            ? (0.5f * m_ai.predictHoldProbability(stepFeatures) + 0.5f * (res.shouldHold ? 0.75f : 0.25f))
-            : m_ai.predictHoldProbability(stepFeatures);
-
-        bool predictedJump = (stepProb >= 0.55f) && (!prevPredictedHold || s % 6 == 0);
-        if (predictedJump) {
-            res.jumpMarkers.push_back(JumpMarker{px, py, stepProb});
-        }
-        prevPredictedHold = (stepProb >= 0.55f);
+        PredictionDot dot;
+        dot.x = curX;
+        dot.y = curY;
+        dot.probability = std::clamp(p, 0.f, 1.f);
+        dot.shouldJumpHere = dot.probability >= 0.55f;
+        res.dots.push_back(dot);
     }
 
-    if (useAiPolicy && player && !snap.isDead) {
+    if (applyAiControl && player && !snap.isDead && !res.badHitboxDetected) {
         if (res.shouldHold != m_lastHoldState) {
-            player->pushButton(PlayerButton::Jump);
-            if (!res.shouldHold) {
-                player->releaseButton(PlayerButton::Jump);
-            }
+            applyJumpInput(playLayer, player, res.shouldHold);
             m_lastHoldState = res.shouldHold;
         }
     }
@@ -405,33 +465,65 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
 
     evaluateStep(playLayer, player, selfPlay);
 
+    if (m_badHitboxInAttempt) return;
+
     if (selfPlay) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.02f);
+        m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.03f);
     } else if (learnFromPlayer) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, true, 0.01f);
+        m_ai.recordStep(m_lastFeatures, m_lastAction, true, 0.02f);
     }
 }
 
 void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding) {
+    if (isAiControlling()) {
+        // Ignore / override manual player input while AI self-play is active
+        return;
+    }
+
     m_lastHoldState = holding;
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     if (!Mod::get()->getSettingValue<bool>("ai-learn-player")) return;
-    if (!playLayer || !player) return;
+    if (!playLayer || !player || m_badHitboxInAttempt) return;
 
     auto snap = capturePlayer(player);
     snap.isHolding = holding;
-    auto nearby = scanNearbyObjects(playLayer, snap);
+    auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
     auto features = m_ai.extractFeatures(snap, nearby);
-    m_ai.recordStep(features, holding ? 1 : 0, true, 0.25f);
+    m_ai.recordStep(features, holding ? 1 : 0, true, 0.3f);
 }
 
-void Engine::onAttemptReset(PlayLayer*, PlayerObject*, bool died) {
+void Engine::onAttemptReset(PlayLayer*, PlayerObject* player, bool died) {
+    if (m_lastHoldState && player) {
+        applyJumpInput(PlayLayer::get(), player, false);
+        m_lastHoldState = false;
+    }
+
+    if (m_badHitboxInAttempt) {
+        // Disregard runs that hit a bad hitbox / seem cheated
+        m_ai.discardRecentSteps(90);
+        m_badHitboxInAttempt = false;
+        return;
+    }
+
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
     bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
     if (!selfPlay && !learnFromPlayer) return;
 
-    m_ai.applyOutcomeReward(died ? -1.5f : 0.75f);
+    // Learn from both deaths (what not to do) and passes (positive reinforcement)
+    m_ai.applyOutcomeReward(died ? -1.8f : 1.0f, 65);
+}
+
+void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
+    m_spawnPos = {0.f, 0.f};
+    m_hasSpawnPos = false;
+    if (m_badHitboxInAttempt) {
+        m_ai.discardRecentSteps(90);
+        m_badHitboxInAttempt = false;
+        return;
+    }
+    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+    m_ai.applyOutcomeReward(1.5f, 90);
 }
 
 } // namespace pathfinder
