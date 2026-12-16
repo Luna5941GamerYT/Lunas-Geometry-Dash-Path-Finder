@@ -1,3 +1,4 @@
+
 #include "pathfinder.hpp"
 #include <algorithm>
 #include <cmath>
@@ -330,20 +331,12 @@ bool OnDeviceAI::importFromFile() {
     return true;
 }
 
-void Engine::applyJumpInput(PlayLayer* playLayer, PlayerObject* player, bool hold) {
+void Engine::applyJumpInput(PlayLayer*, PlayerObject* player, bool hold) {
     if (!player) return;
-    if (playLayer) {
-        if (hold) {
-            playLayer->GJBaseGameLayer::pushButton(1, true);
-        } else {
-            playLayer->GJBaseGameLayer::releaseButton(1, true);
-        }
+    if (hold) {
+        player->pushButton(PlayerButton::Jump);
     } else {
-        if (hold) {
-            player->pushButton(PlayerButton::Jump);
-        } else {
-            player->releaseButton(PlayerButton::Jump);
-        }
+        player->releaseButton(PlayerButton::Jump);
     }
 }
 
