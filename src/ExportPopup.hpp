@@ -1,7 +1,7 @@
-// ExportPopup.hpp
 #pragma once
+
 #include <Geode/ui/Popup.hpp>
-#include "../macro/MacroExporter.hpp"
+#include "MacroExporter.hpp"
 
 class ExportPopup : public geode::Popup {
 private:
