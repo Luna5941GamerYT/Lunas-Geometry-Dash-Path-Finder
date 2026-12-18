@@ -1,27 +1,60 @@
 #include "pathfinder.hpp"
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 
 using namespace geode::prelude;
 
 namespace pathfinder {
 
 namespace {
+    float sigmoid(float x) {
+        x = std::clamp(x, -12.f, 12.f);
+        return 1.f / (1.f + std::exp(-x));
+    }
+
     int detectGamemodeId(PlayerObject* player) {
         if (!player) return 0;
-        if (player->m_isShip) return 1;
-        if (player->m_isBall) return 2;
-        if (player->m_isBird) return 3;
-        if (player->m_isDart) return 4;
-        if (player->m_isRobot) return 5;
-        if (player->m_isSpider) return 6;
-        if (player->m_isSwing) return 7;
-        return 0;
+        if (player->m_isShip) return static_cast<int>(GamemodeId::Ship);
+        if (player->m_isBall) return static_cast<int>(GamemodeId::Ball);
+        if (player->m_isBird) return static_cast<int>(GamemodeId::UFO);
+        if (player->m_isDart) return static_cast<int>(GamemodeId::Wave);
+        if (player->m_isRobot) return static_cast<int>(GamemodeId::Robot);
+        if (player->m_isSpider) return static_cast<int>(GamemodeId::Spider);
+        if (player->m_isSwing) return static_cast<int>(GamemodeId::Swing);
+        return static_cast<int>(GamemodeId::Cube);
     }
 
     bool rectsOverlap(cocos2d::CCRect const& a, cocos2d::CCRect const& b) {
         return a.getMinX() <= b.getMaxX() && a.getMaxX() >= b.getMinX() &&
                a.getMinY() <= b.getMaxY() && a.getMaxY() >= b.getMinY();
+    }
+
+    OrbKind classifyOrbByObjectID(int id) {
+        switch (id) {
+            // Yellow / Pink / Red jump orbs
+            case 36:   // Yellow orb
+            case 141:  // Pink orb
+            case 1333: // Red orb
+                return OrbKind::Jump;
+
+            // Blue / Green gravity orbs
+            case 84:   // Blue orb
+            case 1332: // Green orb
+                return OrbKind::GravityFlip;
+
+            // Black orb (drop / slam)
+            case 1334:
+                return OrbKind::BlackDrop;
+
+            // Dash orbs (standard & gravity)
+            case 1704:
+            case 1751:
+                return OrbKind::Dash;
+
+            default:
+                return OrbKind::None;
+        }
     }
 }
 
@@ -39,14 +72,20 @@ bool Engine::isAiControlling() const {
            Mod::get()->getSettingValue<bool>("ai-self-play");
 }
 
-HitboxCategory Engine::classifyObject(GameObject* obj, CCPoint spawnPos) const {
+HitboxCategory Engine::classifyObject(GameObject* obj, CCPoint spawnPos, OrbKind& outOrb) const {
+    outOrb = OrbKind::None;
     if (!obj) return HitboxCategory::Other;
 
-    // Ignore RobTop's spawn anti-cheat hitbox marker near the player spawn point
     if (m_hasSpawnPos && std::hypot(obj->getPositionX() - spawnPos.x, obj->getPositionY() - spawnPos.y) < 36.f) {
         if (obj->m_objectType == GameObjectType::Hazard || obj->m_objectType == GameObjectType::AnimatedHazard) {
             return HitboxCategory::SpawnAntiCheat;
         }
+    }
+
+    OrbKind orbById = classifyOrbByObjectID(obj->m_objectID);
+    if (orbById != OrbKind::None) {
+        outOrb = orbById;
+        return HitboxCategory::Interactable;
     }
 
     switch (obj->m_objectType) {
@@ -72,6 +111,7 @@ HitboxCategory Engine::classifyObject(GameObject* obj, CCPoint spawnPos) const {
         case GameObjectType::RobotPortal:
         case GameObjectType::SpiderPortal:
         case GameObjectType::SwingPortal:
+            outOrb = OrbKind::Generic;
             return HitboxCategory::Interactable;
 
         default:
@@ -118,6 +158,9 @@ std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
         float dy = objY - player.y;
         if (std::abs(dy) > rangeY) continue;
 
+        OrbKind orb = OrbKind::None;
+        auto cat = classifyObject(obj, spawnPos, orb);
+
         auto rect = obj->getObjectRect();
         NearbyObjectInfo info;
         info.x = objX;
@@ -126,51 +169,120 @@ std::vector<NearbyObjectInfo> Engine::scanNearbyObjects(
         info.relY = dy;
         info.width = rect.size.width;
         info.height = rect.size.height;
-        info.category = classifyObject(obj, spawnPos);
+        info.category = cat;
+        info.orbKind = orb;
         result.push_back(info);
     }
     return result;
 }
 
-void Engine::applyJumpInput(PlayerObject* player, bool hold) {
-    if (!player) return;
-    m_applyingAiInput = true;
-    if (hold) {
-        player->pushButton(PlayerButton::Jump);
-    } else {
-        player->releaseButton(PlayerButton::Jump);
-    }
-    m_applyingAiInput = false;
-}
+float Engine::computeModeHeuristic(
+    PlayerSnapshot const& snap,
+    std::vector<NearbyObjectInfo> const& nearby,
+    std::array<float, 8> const& features,
+    OrbKind& outOrbKind,
+    bool& outOrbPulseRequested,
+    bool& outForceRelease
+) const {
+    outOrbKind = OrbKind::None;
+    outOrbPulseRequested = false;
+    outForceRelease = false;
 
-void Engine::updateTriggerHitboxes(PlayerSnapshot const& snap, std::vector<NearbyObjectInfo> const& nearby) {
-    if (snap.isDead) {
-        m_activeTriggerSamples.clear();
-        return;
-    }
+    float clearanceBias = features[1];
+    float hazardProximity = features[2];
+    float velYNorm = features[0];
+    float gravSign = snap.isUpsideDown ? -1.f : 1.f;
 
-    CCRect playerBox{snap.x - 10.f, snap.y - 10.f, 20.f, 20.f};
-    bool insideAnyTrigger = false;
-
+    // Prioritize nearest orb in trigger window
+    NearbyObjectInfo const* targetOrb = nullptr;
+    float bestDist = 9999.f;
     for (auto const& obj : nearby) {
-        if (obj.category != HitboxCategory::Interactable) continue;
-        float w = std::max(14.f, obj.width);
-        float h = std::max(14.f, obj.height);
-        CCRect trigBox{obj.x - w * 0.5f, obj.y - h * 0.5f, w, h};
-        if (rectsOverlap(playerBox, trigBox)) {
-            insideAnyTrigger = true;
+        if (obj.category != HitboxCategory::Interactable || obj.orbKind == OrbKind::None) continue;
+        if (obj.relX >= -14.f && obj.relX <= 62.f && std::abs(obj.relY) <= 56.f) {
+            float d = std::hypot(obj.relX, obj.relY);
+            if (d < bestDist) {
+                bestDist = d;
+                targetOrb = &obj;
+            }
+        }
+    }
+
+    if (targetOrb) {
+        outOrbKind = targetOrb->orbKind;
+        switch (targetOrb->orbKind) {
+            case OrbKind::BlackDrop:
+                outForceRelease = true;
+                return 0.0f;
+
+            case OrbKind::Dash:
+                return 0.96f;
+
+            case OrbKind::GravityFlip:
+                if (clearanceBias * gravSign > 0.1f && m_orbPulseCooldown == 0) {
+                    outOrbPulseRequested = true;
+                    return 0.92f;
+                }
+                return 0.15f;
+
+            case OrbKind::Jump:
+            case OrbKind::Generic:
+                if (m_orbPulseCooldown == 0) {
+                    outOrbPulseRequested = true;
+                    return 0.92f;
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    float h = 0.25f;
+    switch (static_cast<GamemodeId>(snap.gamemodeId)) {
+        case GamemodeId::Cube:
+            h = (snap.isGrounded && hazardProximity > 0.24f) ? 0.88f : 0.15f;
+            break;
+
+        case GamemodeId::Ship:
+        case GamemodeId::Swing: {
+            float target = clearanceBias * gravSign * 0.9f - velYNorm * 0.35f;
+            h = std::clamp(0.5f + target * 0.45f, 0.05f, 0.95f);
             break;
         }
+
+        case GamemodeId::Wave: {
+            float target = clearanceBias * gravSign * 1.15f - velYNorm * 0.45f;
+            if (std::abs(clearanceBias) < 0.12f) {
+                target = -velYNorm * 0.4f;
+            }
+            h = std::clamp(0.5f + target * 0.5f, 0.0f, 1.0f);
+            break;
+        }
+
+        case GamemodeId::Ball:
+        case GamemodeId::Spider:
+            h = (snap.isGrounded && hazardProximity > 0.22f) ? 0.85f : 0.2f;
+            break;
+
+        case GamemodeId::UFO:
+            h = (clearanceBias * gravSign > 0.2f && velYNorm * gravSign < 0.35f) ? 0.85f : 0.15f;
+            break;
+
+        case GamemodeId::Robot:
+            if (snap.isGrounded && hazardProximity > 0.24f) {
+                h = 0.88f;
+            } else if (!snap.isGrounded && hazardProximity > 0.45f && velYNorm * gravSign > 0.f) {
+                h = 0.72f;
+            } else {
+                h = 0.15f;
+            }
+            break;
+
+        default:
+            break;
     }
 
-    if (insideAnyTrigger) {
-        m_activeTriggerSamples.emplace_back(m_lastFeatures, m_lastAction);
-    } else if (!m_activeTriggerSamples.empty()) {
-        for (auto const& [f, act] : m_activeTriggerSamples) {
-            m_ai.recordStep(f, act, !isAiControlling(), 0.45f, snap.x, snap.y);
-        }
-        m_activeTriggerSamples.clear();
-    }
+    return h;
 }
 
 DecisionResult Engine::evaluateStep(
@@ -183,6 +295,8 @@ DecisionResult Engine::evaluateStep(
         m_spawnPos = player->getPosition();
         m_hasSpawnPos = true;
     }
+
+    if (m_orbPulseCooldown > 0) --m_orbPulseCooldown;
 
     auto snap = capturePlayer(player);
     auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
@@ -220,39 +334,77 @@ DecisionResult Engine::evaluateStep(
     updateTriggerHitboxes(snap, nearby);
 
     auto features = m_ai.extractFeatures(snap, nearby);
-    auto decision = m_ai.decide(features, snap.x, snap.y, applyAiControl && player && !snap.isDead);
-    res.holdConfidence = decision.confidence;
-    res.shouldHold = decision.hold;
+    float prob = m_ai.predictHoldProbability(features);
 
-    // Preview dots: ask the same model what it would do if the player were further ahead on
-    // the *real* upcoming terrain (same player state, objects re-measured from each dot).
+    OrbKind activeOrb = OrbKind::None;
+    bool orbPulseRequested = false;
+    bool forceRelease = false;
+    float heuristicHold = computeModeHeuristic(
+        snap, nearby, features, activeOrb, orbPulseRequested, forceRelease
+    );
+    res.activeOrbKind = activeOrb;
+
+    float aiWeight = std::clamp(static_cast<float>(m_ai.totalUpdates()) / 2500.f, 0.f, 0.45f);
+    float blended = (1.f - aiWeight) * heuristicHold + aiWeight * prob;
+
+    float holdPenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 1, snap.gamemodeId);
+    float releasePenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 0, snap.gamemodeId);
+    blended = std::clamp(blended - holdPenalty + releasePenalty, 0.f, 1.f);
+
+    res.holdConfidence = forceRelease ? 0.f : blended;
+    res.shouldHold = forceRelease ? false : (res.holdConfidence >= 0.5f);
+
+    // Dots placed horizontally ahead of the player (no falling curve)
     constexpr int kDotCount = 10;
     constexpr float kDotSpacingX = 36.f;
     res.dots.reserve(kDotCount);
 
-    std::vector<NearbyObjectInfo> shifted = nearby;
     for (int i = 1; i <= kDotCount; ++i) {
-        float dx = kDotSpacingX * static_cast<float>(i);
-        float dotX = snap.x + dx;
+        float dotX = snap.x + kDotSpacingX * static_cast<float>(i);
         float dotY = snap.y;
 
-        for (size_t k = 0; k < nearby.size(); ++k) {
-            shifted[k].relX = nearby[k].relX - dx;
-        }
-        auto dotFeatures = m_ai.extractFeatures(snap, shifted);
+        std::array<float, 8> f = features;
+        f[2] = std::clamp(features[2] + (static_cast<float>(i) / kDotCount) * 0.4f, 0.f, 1.f);
+
+        OrbKind dummyOrb = OrbKind::None;
+        bool dummyPulse = false;
+        bool dummyRelease = false;
+        float dotHeuristic = computeModeHeuristic(snap, nearby, f, dummyOrb, dummyPulse, dummyRelease);
+        float dotProb = (1.f - aiWeight) * dotHeuristic + aiWeight * m_ai.predictHoldProbability(f);
+        dotProb = std::clamp(
+            dotProb - m_ai.deathPenaltyAt(dotX, dotY, 1, snap.gamemodeId) + m_ai.deathPenaltyAt(dotX, dotY, 0, snap.gamemodeId),
+            0.f,
+            1.f
+        );
 
         PredictionDot dot;
         dot.x = dotX;
         dot.y = dotY;
-        dot.probability = m_ai.confidenceAt(dotFeatures, dotX, dotY);
-        dot.shouldJumpHere = dot.probability >= 0.55f;
+        dot.probability = dotProb;
+        dot.shouldJumpHere = !dummyRelease && (dotProb >= 0.55f);
         res.dots.push_back(dot);
     }
 
     if (applyAiControl && player && !snap.isDead) {
-        if (res.shouldHold != m_lastHoldState) {
+        if (forceRelease) {
+            applyJumpInput(player, false);
+            m_lastHoldState = false;
+            m_forceReleaseTicks = 0;
+        } else if (m_forceReleaseTicks > 0) {
+            applyJumpInput(player, false);
+            m_lastHoldState = false;
+            --m_forceReleaseTicks;
+        } else if (orbPulseRequested && m_lastHoldState) {
+            applyJumpInput(player, false);
+            m_lastHoldState = false;
+            m_forceReleaseTicks = 1;
+            m_orbPulseCooldown = 14;
+        } else if (res.shouldHold != m_lastHoldState) {
             applyJumpInput(player, res.shouldHold);
             m_lastHoldState = res.shouldHold;
+            if (orbPulseRequested) {
+                m_orbPulseCooldown = 14;
+            }
         }
     }
 
@@ -262,123 +414,6 @@ DecisionResult Engine::evaluateStep(
     m_lastY = snap.y;
     m_lastDecision = res;
     return res;
-}
-
-void Engine::onLevelLoaded(std::string const& levelName) {
-    // Death spots are positions in one specific level, and the spawn point belongs to the
-    // level too; neither may leak into the next level the player opens.
-    if (levelName != m_levelKey) {
-        m_levelKey = levelName;
-        m_ai.clearDeathSpots();
-    }
-    m_activeTriggerSamples.clear();
-    m_spawnPos = CCPointZero;
-    m_hasSpawnPos = false;
-    m_deathLearnedThisAttempt = false;
-    m_badHitboxInAttempt = false;
-    m_lastHoldState = false;
-    m_ai.beginAttempt();
-}
-
-void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
-    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    if (!playLayer || !player) return;
-
-    // Reset per-attempt learning guard when player spawns near start
-    auto pos = player->getPosition();
-    if (m_hasSpawnPos && std::hypot(pos.x - m_spawnPos.x, pos.y - m_spawnPos.y) < 12.f) {
-        m_deathLearnedThisAttempt = false;
-        m_badHitboxInAttempt = false;
-    }
-
-    bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
-    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
-
-    evaluateStep(playLayer, player, selfPlay);
-
-    // When a human is playing, the label is what they are *actually* doing. (It used to be the
-    // AI's own prediction, so "learn from player" mostly learned to agree with itself.)
-    if (!selfPlay) {
-        m_lastAction = m_lastHoldState ? 1 : 0;
-    }
-
-    if (selfPlay) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, false, 0.03f, m_lastX, m_lastY);
-    } else if (learnFromPlayer) {
-        m_ai.recordStep(m_lastFeatures, m_lastAction, true, 0.02f, m_lastX, m_lastY);
-    }
-}
-
-void Engine::onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding) {
-    if (isAiControlling() && !m_applyingAiInput) {
-        return;
-    }
-
-    m_lastHoldState = holding;
-    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    if (!Mod::get()->getSettingValue<bool>("ai-learn-player")) return;
-    if (!playLayer || !player) return;
-
-    auto snap = capturePlayer(player);
-    snap.isHolding = holding;
-    auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
-    auto features = m_ai.extractFeatures(snap, nearby);
-    m_ai.recordStep(features, holding ? 1 : 0, true, 0.3f, snap.x, snap.y);
-}
-
-void Engine::onPlayerDeath(PlayLayer*, PlayerObject* player) {
-    m_activeTriggerSamples.clear();
-    if (m_lastHoldState && player) {
-        applyJumpInput(player, false);
-        m_lastHoldState = false;
-    }
-
-    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
-    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
-    if (!selfPlay && !learnFromPlayer) return;
-
-    if (m_deathLearnedThisAttempt) return;
-    m_deathLearnedThisAttempt = true;
-
-    float deathX = player ? player->getPositionX() : m_lastX;
-    float deathY = player ? player->getPositionY() : m_lastY;
-    m_ai.recordDeathSpot(deathX, deathY, m_lastAction);
-    m_ai.applyOutcomeReward(-2.0f, 80);
-}
-
-void Engine::onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died) {
-    m_activeTriggerSamples.clear();
-
-    if (m_lastHoldState && player) {
-        applyJumpInput(player, false);
-        m_lastHoldState = false;
-    }
-
-    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    bool selfPlay = Mod::get()->getSettingValue<bool>("ai-self-play");
-    bool learnFromPlayer = Mod::get()->getSettingValue<bool>("ai-learn-player");
-    if (!selfPlay && !learnFromPlayer) return;
-
-    if (died) {
-        onPlayerDeath(playLayer, player);
-    } else if (!m_deathLearnedThisAttempt && !m_badHitboxInAttempt) {
-        m_ai.applyOutcomeReward(1.0f, 65);
-    }
-
-    m_deathLearnedThisAttempt = false;
-    m_badHitboxInAttempt = false;
-    m_ai.beginAttempt();
-}
-
-void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
-    m_activeTriggerSamples.clear();
-    m_spawnPos = CCPointZero;
-    m_hasSpawnPos = false;
-    m_deathLearnedThisAttempt = false;
-    m_badHitboxInAttempt = false;
-    if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    m_ai.applyOutcomeReward(1.5f, 90);
 }
 
 } // namespace pathfinder
