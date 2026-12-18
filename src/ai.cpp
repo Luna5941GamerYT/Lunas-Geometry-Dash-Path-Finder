@@ -19,7 +19,7 @@ namespace {
     }
 
     constexpr uint32_t kAiMagic = 0x50464149;
-    constexpr uint32_t kAiVersion = 2;
+    constexpr uint32_t kAiVersion = 3;
 }
 
 OnDeviceAI::OnDeviceAI() {
@@ -164,10 +164,11 @@ void OnDeviceAI::recordStep(
     ExperienceSample sample;
     sample.features = features;
     sample.action = action ? 1 : 0;
-    sample.reward = fromPlayer ? (stepReward + 0.15f) : stepReward;
+    sample.reward = fromPlayer ? (stepReward + 0.25f) : stepReward;
     sample.x = x;
     sample.y = y;
     sample.gamemodeId = gamemodeId;
+    sample.fromPlayer = fromPlayer;
 
     if (m_buffer.size() >= kMaxBuffer) {
         m_buffer.erase(m_buffer.begin());
@@ -177,11 +178,14 @@ void OnDeviceAI::recordStep(
 
 void OnDeviceAI::recordDeathSpot(float x, float y, int actionAtDeath, int gamemodeId) {
     for (auto& spot : m_deathSpots) {
-        if (spot.gamemodeId == gamemodeId && std::hypot(spot.x - x, spot.y - y) < 55.f) {
+        if (spot.gamemodeId == gamemodeId && std::hypot(spot.x - x, spot.y - y) < 60.f) {
             ++spot.deaths;
             spot.x = (spot.x + x) * 0.5f;
             spot.y = (spot.y + y) * 0.5f;
             spot.lastAction = actionAtDeath;
+            if (spot.deaths >= 4) {
+                spot.quarantined = true;
+            }
             return;
         }
     }
@@ -189,17 +193,28 @@ void OnDeviceAI::recordDeathSpot(float x, float y, int actionAtDeath, int gamemo
     if (m_deathSpots.size() >= kMaxDeathSpots) {
         m_deathSpots.erase(m_deathSpots.begin());
     }
-    m_deathSpots.push_back(DeathSpotMemory{x, y, 1, actionAtDeath, gamemodeId});
+    m_deathSpots.push_back(DeathSpotMemory{x, y, 1, actionAtDeath, gamemodeId, false});
+}
+
+bool OnDeviceAI::isSpotQuarantined(float x, float y, int gamemodeId) const {
+    for (auto const& spot : m_deathSpots) {
+        if (spot.gamemodeId == gamemodeId && spot.quarantined &&
+            std::hypot(spot.x - x, spot.y - y) < 75.f) {
+            return true;
+        }
+    }
+    return false;
 }
 
 float OnDeviceAI::deathPenaltyAt(float x, float y, int candidateAction, int gamemodeId) const {
     float penalty = 0.f;
     for (auto const& spot : m_deathSpots) {
-        if (spot.gamemodeId != gamemodeId || spot.deaths < 2) continue;
+        // Quarantined spots disable oscillating penalties so the mode controller can stabilize.
+        if (spot.gamemodeId != gamemodeId || spot.quarantined || spot.deaths < 2) continue;
         float dist = std::hypot(spot.x - x, spot.y - y);
         if (dist < 60.f && spot.lastAction == candidateAction) {
             float proximity = 1.f - (dist / 60.f);
-            penalty += std::min(0.25f, 0.08f * static_cast<float>(spot.deaths - 1)) * proximity;
+            penalty += std::min(0.18f, 0.06f * static_cast<float>(spot.deaths - 1)) * proximity;
         }
     }
     return penalty;
@@ -215,7 +230,7 @@ void OnDeviceAI::discardRecentSteps(size_t recentSteps) {
     m_buffer.erase(m_buffer.end() - count, m_buffer.end());
 }
 
-void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
+void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps, bool allowTrain) {
     ++m_episodes;
     if (m_buffer.empty()) return;
 
@@ -226,11 +241,17 @@ void OnDeviceAI::applyOutcomeReward(float terminalReward, size_t recentSteps) {
         float spotPenalty = (terminalReward < 0.f)
             ? deathPenaltyAt(m_buffer[i].x, m_buffer[i].y, m_buffer[i].action, m_buffer[i].gamemodeId)
             : 0.f;
-        m_buffer[i].reward += (terminalReward - spotPenalty) * weight;
+        float delta = (terminalReward - spotPenalty) * weight;
+        if (m_buffer[i].fromPlayer && terminalReward < 0.f) {
+            delta *= 0.25f;
+        }
+        m_buffer[i].reward = std::clamp(m_buffer[i].reward + delta, -2.f, 2.f);
     }
 
-    trainBatch(6, 0.015f);
-    saveToDisk();
+    if (allowTrain) {
+        trainBatch(4, 0.01f);
+        saveToDisk();
+    }
 }
 
 void OnDeviceAI::trainBatch(size_t epochs, float learningRate) {
@@ -246,6 +267,8 @@ void OnDeviceAI::trainBatch(size_t epochs, float learningRate) {
 
     for (size_t e = 0; e < epochs; ++e) {
         for (auto const& sample : m_buffer) {
+            if (!sample.fromPlayer && sample.reward < -0.6f) continue;
+
             for (size_t h = 0; h < H; ++h) {
                 float sum = m_params[hBiasOffset + h];
                 for (size_t f = 0; f < F; ++f) {
@@ -261,7 +284,7 @@ void OnDeviceAI::trainBatch(size_t epochs, float learningRate) {
 
             float pred = sigmoid(out);
             float target = static_cast<float>(sample.action);
-            float scale = std::clamp(0.4f + std::abs(sample.reward), 0.2f, 2.0f);
+            float scale = std::clamp(0.25f + std::abs(sample.reward), 0.15f, 1.5f);
             float dOut = (pred - target) * scale;
 
             for (size_t h = 0; h < H; ++h) {
@@ -269,22 +292,22 @@ void OnDeviceAI::trainBatch(size_t epochs, float learningRate) {
                 float dHidden = dOut * m_params[outWOffset + h] * (1.f - hidden[h] * hidden[h]);
 
                 m_params[outWOffset + h] = std::clamp(
-                    m_params[outWOffset + h] - learningRate * gradOutW, -4.f, 4.f
+                    m_params[outWOffset + h] - learningRate * gradOutW, -3.f, 3.f
                 );
                 m_params[hBiasOffset + h] = std::clamp(
-                    m_params[hBiasOffset + h] - learningRate * dHidden, -4.f, 4.f
+                    m_params[hBiasOffset + h] - learningRate * dHidden, -3.f, 3.f
                 );
 
                 for (size_t f = 0; f < F; ++f) {
                     size_t idx = f * H + h;
                     m_params[idx] = std::clamp(
-                        m_params[idx] - learningRate * dHidden * sample.features[f], -4.f, 4.f
+                        m_params[idx] - learningRate * dHidden * sample.features[f], -3.f, 3.f
                     );
                 }
             }
 
             m_params[outBiasOffset] = std::clamp(
-                m_params[outBiasOffset] - learningRate * dOut, -4.f, 4.f
+                m_params[outBiasOffset] - learningRate * dOut, -3.f, 3.f
             );
             ++m_updates;
         }
@@ -349,7 +372,7 @@ bool OnDeviceAI::exportToFile() const {
     std::ofstream out(path, std::ios::out | std::ios::trunc);
     if (!out.is_open()) return false;
 
-    out << "PFAI_EXPORT_V2\n";
+    out << "PFAI_EXPORT_V3\n";
     out << "episodes " << m_episodes << "\n";
     out << "updates " << m_updates << "\n";
     out << "params " << m_params.size();
@@ -366,7 +389,7 @@ bool OnDeviceAI::importFromFile() {
     if (!in.is_open()) return false;
 
     std::string header;
-    if (!std::getline(in, header) || header != "PFAI_EXPORT_V2") return false;
+    if (!std::getline(in, header) || header != "PFAI_EXPORT_V3") return false;
 
     std::string tag;
     size_t episodes = 0;
