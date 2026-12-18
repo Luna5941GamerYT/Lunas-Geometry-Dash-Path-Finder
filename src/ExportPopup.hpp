@@ -7,7 +7,7 @@ class ExportPopup : public geode::Popup {
 private:
     pathfinder::macro::MacroData m_macro;
 
-    bool setup() override;
+    bool setupPopup();
     void onExport(cocos2d::CCObject* sender);
 
 public:
