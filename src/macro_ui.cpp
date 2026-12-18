@@ -1,6 +1,8 @@
 #include "macro_solver.hpp"
 #include <Geode/Geode.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
+#include <optional>
+#include <string>
 
 using namespace geode::prelude;
 
@@ -36,13 +38,18 @@ private:
         auto defaultPath = solver.defaultExportPath();
 
 #if defined(GEODE_IS_DESKTOP)
+        geode::utils::file::FilePickOptions options;
+        options.defaultPath = std::optional<asp::fs::Path>(asp::fs::Path(defaultPath.string()));
+
         geode::utils::file::pick(
             geode::utils::file::PickMode::SaveFile,
-            { defaultPath, {} }
+            options
         ).listen([this, &solver, defaultPath](auto result) {
             if (!result || result->isErr()) return;
-            auto chosen = result->unwrap();
-            if (chosen.empty()) chosen = defaultPath;
+            auto chosenAsp = result->unwrap();
+            std::filesystem::path chosen = chosenAsp.empty()
+                ? defaultPath
+                : std::filesystem::path(chosenAsp.string());
 
             std::string err;
             if (solver.exportMacro(chosen, err)) {
@@ -54,7 +61,7 @@ private:
 #else
         std::string err;
         if (solver.exportMacro(defaultPath, err)) {
-            geode::utils::file::openFolder(defaultPath.parent_path().string());
+            geode::utils::file::openFolder(asp::fs::Path(defaultPath.parent_path().string()));
             FLAlertLayer::create("Exported", fmt::format("Saved macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
         } else {
             FLAlertLayer::create("Export Failed", err.c_str(), "OK")->show();
