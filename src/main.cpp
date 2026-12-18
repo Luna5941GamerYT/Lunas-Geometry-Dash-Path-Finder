@@ -179,22 +179,22 @@ private:
 
         auto const& ai = pathfinder::Engine::get().ai();
         auto stats = CCLabelBMFont::create(
-            fmt::format("Samples: {} | Attempts learned: {}", ai.sampleCount(), ai.episodeCount()).c_str(),
+            fmt::format("Samples: {} | Updates: {}", ai.sampleCount(), ai.totalUpdates()).c_str(),
             "chatFont.fnt"
         );
         stats->setScale(0.58f);
         stats->setPosition({0.f, 2.f});
         m_contentContainer->addChild(stats);
 
-        std::string recText = ai.episodeCount() < 15
-            ? "Rec: Learn from 15+ attempts for steadier jumps"
-            : (ai.episodeCount() < 60
-                ? "Rec: Good start! 60+ attempts improves tough timings"
+        std::string recText = ai.totalUpdates() < 300
+            ? "Rec: Train 300+ updates & 500+ samples for steady jumps"
+            : (ai.totalUpdates() < 1000
+                ? "Rec: Good start! 1000+ updates improves tough timings"
                 : "Rec: Strong training data reached across attempts");
 
         auto recLabel = CCLabelBMFont::create(recText.c_str(), "chatFont.fnt");
         recLabel->setScale(0.52f);
-        recLabel->setColor(ai.episodeCount() >= 15 ? ccColor3B{120, 255, 160} : ccColor3B{255, 215, 110});
+        recLabel->setColor(ai.totalUpdates() >= 300 ? ccColor3B{120, 255, 160} : ccColor3B{255, 215, 110});
         recLabel->setPosition({0.f, -15.f});
         m_contentContainer->addChild(recLabel);
 
@@ -431,7 +431,6 @@ class $modify(PathFinderPauseLayer, PauseLayer) {
 class $modify(PathFinderGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         if (down && isPlayer1 && pathfinder::Engine::get().isAiControlling() && !pathfinder::Engine::get().isApplyingAiInput()) {
-            // Block manual player button presses while AI self-play controls gameplay
             return;
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
@@ -497,19 +496,17 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
 
         auto const& decision = pathfinder::Engine::get().lastDecision();
 
-        // Dots placed ahead in front of the player (no path line or falling curve)
         if (Mod::get()->getSettingValue<bool>("show-path")) {
             for (auto const& dot : decision.dots) {
                 ccColor4F dotColor = dot.shouldJumpHere
-                    ? ccColor4F{0.2f, 1.0f, 0.45f, 0.95f}  // Bright green where AI should jump
-                    : ccColor4F{0.45f, 0.75f, 1.0f, 0.55f}; // Soft blue where no jump is needed
+                    ? ccColor4F{0.2f, 1.0f, 0.45f, 0.95f}
+                    : ccColor4F{0.45f, 0.75f, 1.0f, 0.55f};
 
                 float radius = dot.shouldJumpHere ? 6.f : 4.f;
                 dn->drawDot({dot.x, dot.y}, radius, dotColor);
             }
         }
 
-        // Draw categorized hitboxes (spawn anti-cheat hitbox drawn black)
         if (Mod::get()->getSettingValue<bool>("show-hitboxes")) {
             for (auto const& hb : decision.hitboxes) {
                 float hw = std::max(6.f, hb.width * 0.5f);
@@ -546,7 +543,7 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
             return false;
         }
 
-        pathfinder::Engine::get().onLevelLoaded(std::string(level->m_levelName));
+        pathfinder::Engine::get();
         ensureOverlay();
         if (Mod::get()->getSettingValue<bool>("enabled")) {
             log::info("Path Finder initialized for level: {}", level->m_levelName);
