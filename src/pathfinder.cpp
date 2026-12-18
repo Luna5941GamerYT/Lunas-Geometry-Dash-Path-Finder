@@ -230,8 +230,16 @@ float Engine::computeModeHeuristic(
     // Ceiling-hazard veto: prevent jumping/holding straight into overhead spikes or tutorial traps.
     float minCeilingGap = 9999.f;
     float maxFloorGap = 9999.f;
+    bool hazardDirectlyAhead = false;
+
     for (auto const& obj : nearby) {
         if (obj.category == HitboxCategory::SpawnAntiCheat) continue;
+
+        if (obj.category == HitboxCategory::Hazard &&
+            obj.relX >= 0.f && obj.relX <= 58.f && std::abs(obj.relY) <= 26.f) {
+            hazardDirectlyAhead = true;
+        }
+
         if (obj.category != HitboxCategory::Hazard && obj.category != HitboxCategory::Solid) continue;
         if (obj.relX < -10.f || obj.relX > 150.f) continue;
 
@@ -248,7 +256,7 @@ float Engine::computeModeHeuristic(
     float bestDist = 9999.f;
     for (auto const& obj : nearby) {
         if (obj.category != HitboxCategory::Interactable || obj.orbKind == OrbKind::None) continue;
-        if (obj.relX >= -18.f && obj.relX <= 76.f && std::abs(obj.relY) <= 72.f) {
+        if (obj.relX >= -14.f && obj.relX <= 64.f && std::abs(obj.relY) <= 64.f) {
             float d = std::hypot(obj.relX, obj.relY);
             if (d < bestDist) {
                 bestDist = d;
@@ -268,7 +276,7 @@ float Engine::computeModeHeuristic(
                 return 0.96f;
 
             case OrbKind::GravityFlip:
-                if (minCeilingGap < 44.f && !isBall) {
+                if (hazardDirectlyAhead || (minCeilingGap < 44.f && !isBall)) {
                     outCeilingVeto = true;
                     outForceRelease = true;
                     return 0.0f;
@@ -281,7 +289,7 @@ float Engine::computeModeHeuristic(
 
             case OrbKind::Jump:
             case OrbKind::Generic:
-                if (minCeilingGap < 44.f) {
+                if (hazardDirectlyAhead || minCeilingGap < 44.f) {
                     outCeilingVeto = true;
                     outForceRelease = true;
                     return 0.0f;
@@ -297,7 +305,7 @@ float Engine::computeModeHeuristic(
         }
     }
 
-    if (minCeilingGap < 42.f) {
+    if (hazardDirectlyAhead || minCeilingGap < 42.f) {
         outCeilingVeto = true;
         outForceRelease = true;
         return 0.0f;
@@ -423,15 +431,17 @@ DecisionResult Engine::evaluateStep(
     res.activeOrbKind = activeOrb;
     res.spotQuarantined = m_ai.isSpotQuarantined(snap.x, snap.y, snap.gamemodeId);
 
-    // Keep deterministic control dominant; drop AI weight to 0 on quarantined death loops.
-    float aiWeight = res.spotQuarantined
-        ? 0.f
-        : std::clamp(static_cast<float>(m_ai.totalUpdates()) / 6000.f, 0.f, 0.25f);
+    // Keep AI blending at 0 while stabilizing heuristic steering; never add releasePenalty onto hold.
+    float aiWeight = 0.f;
     float blended = (1.f - aiWeight) * heuristicHold + aiWeight * prob;
 
     float holdPenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 1, snap.gamemodeId);
     float releasePenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 0, snap.gamemodeId);
-    blended = std::clamp(blended - holdPenalty + releasePenalty, 0.f, 1.f);
+    if (holdPenalty > 0.f) {
+        blended = std::min(blended, std::max(0.f, 0.45f - holdPenalty));
+    } else if (releasePenalty > 0.f && !forceRelease && !ceilingVeto) {
+        blended = std::clamp(blended + std::min(0.08f, releasePenalty), 0.f, 1.f);
+    }
 
     res.holdConfidence = forceRelease ? 0.f : blended;
     res.shouldHold = forceRelease ? false : (res.holdConfidence >= 0.5f);
@@ -455,12 +465,9 @@ DecisionResult Engine::evaluateStep(
             snap, nearby, f, dummyOrb, dummyPulse, dummyRelease, dummyVeto
         );
         float dotProb = (1.f - aiWeight) * dotHeuristic + aiWeight * m_ai.predictHoldProbability(f);
-        dotProb = std::clamp(
-            dotProb - m_ai.deathPenaltyAt(dotX, dotY, 1, snap.gamemodeId) +
-                m_ai.deathPenaltyAt(dotX, dotY, 0, snap.gamemodeId),
-            0.f,
-            1.f
-        );
+        if (m_ai.deathPenaltyAt(dotX, dotY, 1, snap.gamemodeId) > 0.f) {
+            dotProb = std::min(dotProb, 0.4f);
+        }
 
         PredictionDot dot;
         dot.x = dotX;
