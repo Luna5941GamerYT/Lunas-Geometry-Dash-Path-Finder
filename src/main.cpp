@@ -179,22 +179,22 @@ private:
 
         auto const& ai = pathfinder::Engine::get().ai();
         auto stats = CCLabelBMFont::create(
-            fmt::format("Samples: {} | Updates: {}", ai.sampleCount(), ai.totalUpdates()).c_str(),
+            fmt::format("Samples: {} | Attempts learned: {}", ai.sampleCount(), ai.episodeCount()).c_str(),
             "chatFont.fnt"
         );
         stats->setScale(0.58f);
         stats->setPosition({0.f, 2.f});
         m_contentContainer->addChild(stats);
 
-        std::string recText = ai.totalUpdates() < 300
-            ? "Rec: Train 300+ updates & 500+ samples for steady jumps"
-            : (ai.totalUpdates() < 1000
-                ? "Rec: Good start! 1000+ updates improves tough timings"
+        std::string recText = ai.episodeCount() < 15
+            ? "Rec: Train 15+ attempts & 500+ samples for steady jumps"
+            : (ai.episodeCount() < 60
+                ? "Rec: Good start! 60+ attempts improves tough timings"
                 : "Rec: Strong training data reached across attempts");
 
         auto recLabel = CCLabelBMFont::create(recText.c_str(), "chatFont.fnt");
         recLabel->setScale(0.52f);
-        recLabel->setColor(ai.totalUpdates() >= 300 ? ccColor3B{120, 255, 160} : ccColor3B{255, 215, 110});
+        recLabel->setColor(ai.episodeCount() >= 15 ? ccColor3B{120, 255, 160} : ccColor3B{255, 215, 110});
         recLabel->setPosition({0.f, -15.f});
         m_contentContainer->addChild(recLabel);
 
@@ -291,9 +291,9 @@ private:
         m_contentContainer->addChild(header);
 
         char const* lines[] = {
-            "- Dots stay ahead in front of player (no curve)",
-            "- Blocks manual inputs while AI self-plays",
-            "- Learns immediately on AI & player deaths",
+            "- 12-feature MLP AI in dedicated ai.cpp",
+            "- Per-orb pulse/hold/drop handling",
+            "- Widened orb & ball transition window",
             "- Rewards trigger boxes on clean exit only"
         };
 
@@ -543,7 +543,7 @@ class $modify(PathFinderPlayLayer, PlayLayer) {
             return false;
         }
 
-        pathfinder::Engine::get();
+        pathfinder::Engine::get().onLevelLoaded(std::string(level->m_levelName));
         ensureOverlay();
         if (Mod::get()->getSettingValue<bool>("enabled")) {
             log::info("Path Finder initialized for level: {}", level->m_levelName);
