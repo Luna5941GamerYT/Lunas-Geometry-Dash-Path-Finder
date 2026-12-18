@@ -1,4 +1,5 @@
 #include "macro_solver.hpp"
+#include <Geode/Geode.hpp>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -44,6 +45,37 @@ namespace {
         } catch (...) {
             return fallback;
         }
+    }
+
+    void writeVarUint(std::vector<uint8_t>& buf, uint64_t value) {
+        do {
+            uint8_t byte = static_cast<uint8_t>(value & 0x7Fu);
+            value >>= 7;
+            if (value != 0) byte |= 0x80u;
+            buf.push_back(byte);
+        } while (value != 0);
+    }
+
+    void writeVarInt(std::vector<uint8_t>& buf, int64_t value) {
+        uint64_t zigzag = (static_cast<uint64_t>(value) << 1) ^ static_cast<uint64_t>(value >> 63);
+        writeVarUint(buf, zigzag);
+    }
+
+    void writeCString(std::vector<uint8_t>& buf, std::string const& s) {
+        buf.insert(buf.end(), s.begin(), s.end());
+        buf.push_back(0);
+    }
+
+    template <typename T>
+    void writePod(std::vector<uint8_t>& buf, T value) {
+        auto const* ptr = reinterpret_cast<uint8_t const*>(&value);
+        buf.insert(buf.end(), ptr, ptr + sizeof(T));
+    }
+
+    // Packs frame delta + down bit into a GDR2-compatible varint (non-platformer).
+    void writePackedInput(std::vector<uint8_t>& buf, uint64_t delta, bool down) {
+        uint64_t packed = (delta << 1) | (down ? 1ULL : 0ULL);
+        writeVarUint(buf, packed);
     }
 }
 
@@ -133,8 +165,9 @@ void MacroSolver::startSolve(GJGameLevel* level) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     m_levelName = level ? std::string(level->m_levelName) : "Level";
-    m_levelId = level ? level->m_levelID.value() : 0;
+    m_levelId = level ? static_cast<uint32_t>(level->m_levelID.value()) : 0;
     m_events.clear();
+    m_deaths.clear();
     m_frame = 0;
     m_attempt = 1;
     m_stuckFrames = 0;
@@ -219,7 +252,7 @@ bool MacroSolver::checkHazardCollision(SimState const& p) const {
     return false;
 }
 
-void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2, int frame, bool record) {
+void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2, uint64_t frame, bool record) {
     float gravSign = p.upsideDown ? -1.f : 1.f;
     float speed = baseSpeedPxPerSec(p.speedMode, p.mini);
 
@@ -322,7 +355,7 @@ void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2,
 
     if (record && finalHold != p.holding) {
         m_events.push_back(MacroEvent{
-            frame, p.x, finalHold, isP2, p.gamemodeId, p.speedMode
+            frame, p.x, finalHold, isP2, 1, p.gamemodeId, p.speedMode
         });
     }
     p.holding = finalHold;
@@ -346,15 +379,6 @@ void MacroSolver::stepSolver(float budgetSeconds) {
         float prevX = m_p1.x;
         applyPortalsAt(m_p1, m_p2, m_dual, prevX);
 
-        PlayerSnapshot snap;
-        snap.x = m_p1.x;
-        snap.y = m_p1.y;
-        snap.velY = m_p1.velY;
-        snap.velX = baseSpeedPxPerSec(m_p1.speedMode, m_p1.mini);
-        snap.isGrounded = m_p1.grounded;
-        snap.isUpsideDown = m_p1.upsideDown;
-        snap.gamemodeId = m_p1.gamemodeId;
-
         bool hazardNear = false;
         float minCeiling = 9999.f;
         float gravSign = m_p1.upsideDown ? -1.f : 1.f;
@@ -369,10 +393,7 @@ void MacroSolver::stepSolver(float budgetSeconds) {
             }
         }
 
-        float aiProb = Engine::get().ai().predictHoldProbability(
-            Engine::get().ai().extractFeatures(snap, {})
-        );
-        bool wantHold = (hazardNear && minCeiling > 42.f) || (aiProb > 0.72f && minCeiling > 48.f);
+        bool wantHold = (hazardNear && minCeiling > 42.f);
 
         advancePlayer(m_p1, kDt, wantHold, false, m_frame, true);
         if (m_dual) {
@@ -385,6 +406,7 @@ void MacroSolver::stepSolver(float budgetSeconds) {
         ++m_frame;
 
         if (checkHazardCollision(m_p1) || (m_dual && checkHazardCollision(m_p2))) {
+            m_deaths.push_back(m_frame);
             ++m_attempt;
             ++m_stuckFrames;
 
@@ -446,11 +468,121 @@ SolveProgress MacroSolver::getProgress() const {
 std::filesystem::path MacroSolver::defaultExportPath() const {
     auto dir = Mod::get()->getSaveDir();
     std::filesystem::path dirPath(dir.string());
-    std::filesystem::create_directories(dirPath);
-    return dirPath / (sanitizeName(m_levelName) + "_pathfinder.gdr2");
+    std::error_code ec;
+    std::filesystem::create_directories(dirPath, ec);
+    return dirPath / (sanitizeName(m_levelName) + "_pathfinder.gdr");
+}
+
+bool MacroSolver::exportGdr(std::filesystem::path const& targetPath, std::string& outError) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<MacroEvent> p1Inputs;
+    std::vector<MacroEvent> p2Inputs;
+    for (auto const& ev : m_events) {
+        if (ev.player2) p2Inputs.push_back(ev);
+        else p1Inputs.push_back(ev);
+    }
+
+    auto normalizeInputs = [](std::vector<MacroEvent>& list) {
+        std::sort(list.begin(), list.end(), [](MacroEvent const& a, MacroEvent const& b) {
+            if (a.frame != b.frame) return a.frame < b.frame;
+            return !a.down && b.down; // release before press on same frame
+        });
+        std::vector<MacroEvent> deduped;
+        deduped.reserve(list.size());
+        bool lastDown = false;
+        bool hasLast = false;
+        for (auto const& ev : list) {
+            if (hasLast && ev.down == lastDown) continue;
+            deduped.push_back(ev);
+            lastDown = ev.down;
+            hasLast = true;
+        }
+        list.swap(deduped);
+    };
+
+    normalizeInputs(p1Inputs);
+    normalizeInputs(p2Inputs);
+
+    std::vector<uint8_t> buf;
+    buf.reserve(256 + (p1Inputs.size() + p2Inputs.size()) * 4);
+
+    // Header: Magic "GDR" + version varint (2)
+    buf.push_back('G');
+    buf.push_back('D');
+    buf.push_back('R');
+    writeVarUint(buf, 2);
+
+    // Metadata
+    writeCString(buf, "Path Finder");          // bot name
+    writeVarInt(buf, 1);                      // bot version
+    writeCString(buf, m_levelName);           // level name
+    writeVarUint(buf, m_levelId);             // level id
+    writeCString(buf, "Luna5941GamerYT");     // author
+    writeCString(buf, "Exported by Path Finder"); // description
+    float duration = static_cast<float>(m_frame) / 120.f;
+    writePod<float>(buf, duration);
+    writeVarInt(buf, GEODE_COMP_GD_VERSION);
+    writePod<double>(buf, 120.0);             // framerate
+    writeVarInt(buf, 0);                      // seed
+    writeVarInt(buf, 0);                      // coins
+    writePod<uint8_t>(buf, 0);                // ldm
+    writePod<uint8_t>(buf, 0);                // platformer
+
+    // Deaths (varint delta/count)
+    writeVarUint(buf, m_deaths.size());
+    uint64_t prevDeath = 0;
+    for (uint64_t df : m_deaths) {
+        uint64_t delta = df >= prevDeath ? (df - prevDeath) : 0;
+        writeVarUint(buf, delta);
+        prevDeath = df;
+    }
+
+    // Inputs: all P1 inputs, then all P2 inputs
+    writeVarUint(buf, p1Inputs.size() + p2Inputs.size());
+    writeVarUint(buf, p1Inputs.size());
+
+    auto writePlayerStream = [&buf](std::vector<MacroEvent> const& list) {
+        uint64_t prevFrame = 0;
+        for (size_t i = 0; i < list.size(); ++i) {
+            uint64_t delta = (i == 0 || list[i].frame < prevFrame) ? list[i].frame : (list[i].frame - prevFrame);
+            writePackedInput(buf, delta, list[i].down);
+            prevFrame = list[i].frame;
+        }
+    };
+
+    writePlayerStream(p1Inputs);
+    writePlayerStream(p2Inputs);
+
+    std::error_code ec;
+    if (targetPath.has_parent_path()) {
+        std::filesystem::create_directories(targetPath.parent_path(), ec);
+    }
+
+    std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        outError = "Could not open .gdr file for writing.";
+        return false;
+    }
+    out.write(reinterpret_cast<char const*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    if (!out.good()) {
+        outError = "Failed while writing .gdr binary data.";
+        return false;
+    }
+    return true;
 }
 
 bool MacroSolver::exportMacro(std::filesystem::path const& targetPath, std::string& outError) const {
+    auto ext = targetPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    if (ext == ".gdr" || ext == ".gdr2") {
+        return exportGdr(targetPath, outError);
+    }
+
+    // Fallback JSON debug export if user explicitly chooses .json
     std::lock_guard<std::mutex> lock(m_mutex);
     std::error_code ec;
     if (targetPath.has_parent_path()) {

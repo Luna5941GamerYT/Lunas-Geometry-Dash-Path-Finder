@@ -45,20 +45,19 @@ private:
             geode::utils::file::PickMode::SaveFile,
             options
         );
-        // arc::Future in Geode v6.1.0 does not expose .listen(); save to default path and open folder.
         std::string err;
-        if (solver.exportMacro(defaultPath, err)) {
+        if (solver.exportGdr(defaultPath, err)) {
             geode::utils::file::openFolder(asp::fs::Path(defaultPath.parent_path().string()));
-            FLAlertLayer::create("Exported", fmt::format("Saved macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
+            FLAlertLayer::create("Exported", fmt::format("Saved playable macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
         } else {
             FLAlertLayer::create("Export Failed", err.c_str(), "OK")->show();
         }
         (void)future;
 #else
         std::string err;
-        if (solver.exportMacro(defaultPath, err)) {
+        if (solver.exportGdr(defaultPath, err)) {
             geode::utils::file::openFolder(asp::fs::Path(defaultPath.parent_path().string()));
-            FLAlertLayer::create("Exported", fmt::format("Saved macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
+            FLAlertLayer::create("Exported", fmt::format("Saved playable macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
         } else {
             FLAlertLayer::create("Export Failed", err.c_str(), "OK")->show();
         }
@@ -103,7 +102,7 @@ protected:
         menu->setPosition(winSize / 2.f);
         this->addChild(menu);
 
-        auto expSpr = ButtonSprite::create("Export", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto expSpr = ButtonSprite::create("Export .GDR", "goldFont.fnt", "GJ_button_01.png", 0.65f);
         expSpr->setScale(0.55f);
         m_exportBtn = CCMenuItemSpriteExtra::create(expSpr, this, menu_selector(PathFindProgressPopup::onExport));
         m_exportBtn->setPosition({-65.f, -62.f});
