@@ -2,6 +2,7 @@
 
 #include <Geode/Geode.hpp>
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -36,6 +37,10 @@ enum class GamemodeId {
     Spider = 6,
     Swing = 7
 };
+
+constexpr size_t kFeatureCount = 12;
+constexpr size_t kHiddenUnits = 16;
+using Features = std::array<float, kFeatureCount>;
 
 struct PlayerSnapshot {
     float x = 0.f;
@@ -81,7 +86,7 @@ struct DecisionResult {
 };
 
 struct ExperienceSample {
-    std::array<float, 8> features{};
+    Features features{};
     int action = 0; // 0 = release, 1 = hold
     float reward = 0.f;
     float x = 0.f;
@@ -99,20 +104,22 @@ struct DeathSpotMemory {
 
 class OnDeviceAI {
 public:
+    OnDeviceAI();
+
     void loadFromDisk();
     void saveToDisk() const;
     bool exportToFile() const;
     bool importFromFile();
 
-    std::array<float, 8> extractFeatures(
+    Features extractFeatures(
         PlayerSnapshot const& player,
         std::vector<NearbyObjectInfo> const& nearby
     ) const;
 
-    float predictHoldProbability(std::array<float, 8> const& features) const;
+    float predictHoldProbability(Features const& features) const;
 
     void recordStep(
-        std::array<float, 8> const& features,
+        Features const& features,
         int action,
         bool fromPlayer,
         float stepReward,
@@ -132,13 +139,23 @@ public:
 
     size_t sampleCount() const { return m_buffer.size(); }
     size_t totalUpdates() const { return m_updates; }
+    size_t episodeCount() const { return m_episodes; }
     std::filesystem::path modelFilePath() const;
     std::filesystem::path exportFilePath() const;
 
 private:
-    std::array<float, 8> m_weights{};
-    float m_bias = 0.f;
+    void initNetwork();
+    uint32_t nextRandom();
+    float randomUnit();
+
+    static constexpr size_t kParamCount =
+        (kFeatureCount * kHiddenUnits) + kHiddenUnits + kHiddenUnits + 1;
+
+    std::array<float, kParamCount> m_params{};
+    uint64_t m_rng = 0x9E3779B97F4A7C15ull;
+    bool m_usePrior = true;
     size_t m_updates = 0;
+    size_t m_episodes = 0;
     std::vector<ExperienceSample> m_buffer;
     std::vector<DeathSpotMemory> m_deathSpots;
     static constexpr size_t kMaxBuffer = 8192;
@@ -169,6 +186,7 @@ public:
     bool isAiControlling() const;
     bool isApplyingAiInput() const { return m_applyingAiInput; }
 
+    void onLevelLoaded(std::string const& levelName);
     void onFrameTick(PlayLayer* playLayer, PlayerObject* player);
     void onPlayerInputChanged(PlayLayer* playLayer, PlayerObject* player, bool holding);
     void onPlayerDeath(PlayLayer* playLayer, PlayerObject* player);
@@ -183,7 +201,7 @@ private:
     float computeModeHeuristic(
         PlayerSnapshot const& snap,
         std::vector<NearbyObjectInfo> const& nearby,
-        std::array<float, 8> const& features,
+        Features const& features,
         OrbKind& outOrbKind,
         bool& outOrbPulseRequested,
         bool& outForceRelease
@@ -192,6 +210,7 @@ private:
     OnDeviceAI m_ai;
     DecisionResult m_lastDecision;
     cocos2d::CCPoint m_spawnPos{0.f, 0.f};
+    std::string m_currentLevel;
     bool m_hasSpawnPos = false;
     bool m_badHitboxInAttempt = false;
     bool m_deathLearnedThisAttempt = false;
@@ -200,12 +219,12 @@ private:
     bool m_lastHoldState = false;
     int m_orbPulseCooldown = 0;
     int m_forceReleaseTicks = 0;
-    std::array<float, 8> m_lastFeatures{};
+    Features m_lastFeatures{};
     int m_lastAction = 0;
     float m_lastX = 0.f;
     float m_lastY = 0.f;
 
-    std::vector<std::pair<std::array<float, 8>, int>> m_activeTriggerSamples;
+    std::vector<std::pair<Features, int>> m_activeTriggerSamples;
 };
 
 } // namespace pathfinder
