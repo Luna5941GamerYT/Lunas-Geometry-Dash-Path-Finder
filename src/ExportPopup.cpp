@@ -1,4 +1,3 @@
-// ExportPopup.cpp
 #include "ExportPopup.hpp"
 
 using namespace geode::prelude;
@@ -43,7 +42,7 @@ void ExportPopup::onExport(CCObject* sender) {
 
     auto res = exportMacroFile(m_macro, fmt, saveDir);
     if (!res) {
-        Notification::create("Export failed: " + res.unwrapErr(), NotificationIcon::Error)->show();
+        Notification::create(res.unwrapErr(), NotificationIcon::Error)->show();
         return;
     }
 
