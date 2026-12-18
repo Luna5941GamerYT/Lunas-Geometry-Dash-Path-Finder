@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Geode/DefaultInclude.hpp>
+#include <asp/fs/Path.hpp>
 #include <cstdint>
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -47,19 +47,16 @@ struct MacroData {
     std::vector<MacroInput> inputs;
 };
 
-// Normalizes raw macro data (sorts by frame, deduplicates deaths, fills defaults)
 MacroData extractNormalizedMacro(const MacroData& raw);
 
-// Serializers
 std::string serializeJSON(const MacroData& macro);
 std::vector<uint8_t> serializeGDR2(const MacroData& macro);
 std::vector<uint8_t> serializeGDRLegacy(const MacroData& macro);
 
-// Disk export helper
-geode::Result<std::filesystem::path> exportMacroFile(
+geode::Result<std::string> exportMacroFile(
     const MacroData& rawMacro,
     ExportFormat format,
-    const std::filesystem::path& outputDir
+    asp::fs::PathView outputDir
 );
 
 } // namespace pathfinder::macro
