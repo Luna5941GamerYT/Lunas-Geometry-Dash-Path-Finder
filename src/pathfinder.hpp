@@ -80,6 +80,7 @@ struct DecisionResult {
     int nearestInteractables = 0;
     int nearestOther = 0;
     bool badHitboxDetected = false;
+    bool spotQuarantined = false;
     OrbKind activeOrbKind = OrbKind::None;
     std::vector<PredictionDot> dots;
     std::vector<NearbyObjectInfo> hitboxes;
@@ -92,6 +93,7 @@ struct ExperienceSample {
     float x = 0.f;
     float y = 0.f;
     int gamemodeId = 0;
+    bool fromPlayer = false;
 };
 
 struct DeathSpotMemory {
@@ -100,6 +102,7 @@ struct DeathSpotMemory {
     int deaths = 0;
     int lastAction = 0;
     int gamemodeId = 0;
+    bool quarantined = false;
 };
 
 class OnDeviceAI {
@@ -129,12 +132,13 @@ public:
     );
 
     void recordDeathSpot(float x, float y, int actionAtDeath, int gamemodeId);
+    bool isSpotQuarantined(float x, float y, int gamemodeId) const;
     float deathPenaltyAt(float x, float y, int candidateAction, int gamemodeId) const;
     void clearDeathSpots();
 
-    void applyOutcomeReward(float terminalReward, size_t recentSteps = 75);
+    void applyOutcomeReward(float terminalReward, size_t recentSteps = 75, bool allowTrain = true);
     void discardRecentSteps(size_t recentSteps = 90);
-    void trainBatch(size_t epochs = 6, float learningRate = 0.015f);
+    void trainBatch(size_t epochs = 4, float learningRate = 0.01f);
     void resetModel();
 
     size_t sampleCount() const { return m_buffer.size(); }
@@ -204,13 +208,17 @@ private:
         Features const& features,
         OrbKind& outOrbKind,
         bool& outOrbPulseRequested,
-        bool& outForceRelease
+        bool& outForceRelease,
+        bool& outCeilingVeto
     ) const;
 
     OnDeviceAI m_ai;
     DecisionResult m_lastDecision;
     cocos2d::CCPoint m_spawnPos{0.f, 0.f};
     std::string m_currentLevel;
+    float m_attemptStartX = 0.f;
+    float m_bestAttemptX = 0.f;
+    uintptr_t m_lastOrbKey = 0;
     bool m_hasSpawnPos = false;
     bool m_badHitboxInAttempt = false;
     bool m_deathLearnedThisAttempt = false;
