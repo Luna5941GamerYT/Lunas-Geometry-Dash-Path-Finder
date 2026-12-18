@@ -291,10 +291,10 @@ private:
         m_contentContainer->addChild(header);
 
         char const* lines[] = {
-            "- 12-feature MLP AI in dedicated ai.cpp",
-            "- Per-orb pulse/hold/drop handling",
-            "- Widened orb & ball transition window",
-            "- Rewards trigger boxes on clean exit only"
+            "- Ceiling-hazard veto stops tutorial death loops",
+            "- Quarantined death spots pause bad backprop",
+            "- Gap-centering for Wave, Ship & Swing",
+            "- Micro-attempt deaths no longer poison weights"
         };
 
         float y = 12.f;
