@@ -40,8 +40,13 @@ std::string sanitizeFilename(const std::string& name) {
     return safe;
 }
 
+std::string pathViewToString(asp::fs::PathView dir) {
+    std::string s(dir);
+    return s;
+}
+
 std::string joinPath(asp::fs::PathView dir, const std::string& filename) {
-    std::filesystem::path p(std::string(dir.sv()));
+    std::filesystem::path p(pathViewToString(dir));
     p /= filename;
     return p.string();
 }
@@ -203,7 +208,7 @@ Result<std::string> exportMacroFile(
 ) {
     MacroData m = extractNormalizedMacro(rawMacro);
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(std::string(outputDir.sv())), ec);
+    std::filesystem::create_directories(std::filesystem::path(pathViewToString(outputDir)), ec);
 
     std::string baseName = sanitizeFilename(m.level.name);
 
