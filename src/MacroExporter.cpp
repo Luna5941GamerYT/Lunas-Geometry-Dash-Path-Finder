@@ -1,6 +1,7 @@
 #include "MacroExporter.hpp"
 
 #include <Geode/utils/file.hpp>
+#include <Geode/utils/string.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -37,6 +38,10 @@ std::string sanitizeFilename(const std::string& name) {
         }
     }
     return safe;
+}
+
+std::string toPathViewArg(const std::filesystem::path& p) {
+    return geode::utils::string::pathToString(p);
 }
 
 } // namespace
@@ -154,7 +159,6 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
         uint64_t delta = in.frame >= prevFrame ? (in.frame - prevFrame) : 0;
         prevFrame = in.frame;
 
-        // Bit 0: down, Bits 1-2: button (0..3), Bit 3: player2, Bits 4+: delta
         uint64_t packed = (delta << 4)
             | (static_cast<uint64_t>(in.player2 ? 1 : 0) << 3)
             | (static_cast<uint64_t>(in.button & 0x3) << 1)
@@ -168,7 +172,6 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
 }
 
 std::vector<uint8_t> serializeGDRLegacy(const MacroData& rawMacro) {
-    // GDR 1 / legacy-compatible framing using GDR magic + version 1
     MacroData m = extractNormalizedMacro(rawMacro);
     std::vector<uint8_t> out;
     out.reserve(128 + m.inputs.size() * 8);
@@ -210,8 +213,8 @@ Result<std::filesystem::path> exportMacroFile(
     if (format == ExportFormat::JSON) {
         target = outputDir / (baseName + ".gdr.json");
         auto data = serializeJSON(m);
-        if (auto res = file::writeString(target, data); !res) {
-            return Err(res.unwrapErr());
+        if (auto res = file::writeString(toPathViewArg(target), data); !res) {
+            return Err("Failed to write .gdr.json macro");
         }
         return Ok(target);
     }
@@ -219,16 +222,16 @@ Result<std::filesystem::path> exportMacroFile(
     if (format == ExportFormat::GDR2) {
         target = outputDir / (baseName + ".gdr2");
         auto bytes = serializeGDR2(m);
-        if (auto res = file::writeBinary(target, bytes); !res) {
-            return Err(res.unwrapErr());
+        if (auto res = file::writeBinary(toPathViewArg(target), bytes); !res) {
+            return Err("Failed to write .gdr2 macro");
         }
         return Ok(target);
     }
 
     target = outputDir / (baseName + ".gdr");
     auto bytes = serializeGDRLegacy(m);
-    if (auto res = file::writeBinary(target, bytes); !res) {
-        return Err(res.unwrapErr());
+    if (auto res = file::writeBinary(toPathViewArg(target), bytes); !res) {
+        return Err("Failed to write .gdr macro");
     }
     return Ok(target);
 }
