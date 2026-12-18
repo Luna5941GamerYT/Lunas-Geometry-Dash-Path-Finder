@@ -66,7 +66,7 @@ HitboxCategory Engine::classifyObject(GameObject* obj, CCPoint spawnPos, OrbKind
     outOrb = OrbKind::None;
     if (!obj) return HitboxCategory::Other;
 
-    if (m_hasSpawnPos && std::hypot(obj->getPositionX() - spawnPos.x, obj->getPositionY() - spawnPos.y) < 36.f) {
+    if (m_hasSpawnPos && std::hypot(obj->getPositionX() - spawnPos.x, obj->getPositionY() - spawnPos.y) < 42.f) {
         if (obj->m_objectType == GameObjectType::Hazard || obj->m_objectType == GameObjectType::AnimatedHazard) {
             return HitboxCategory::SpawnAntiCheat;
         }
@@ -213,11 +213,13 @@ float Engine::computeModeHeuristic(
     Features const& features,
     OrbKind& outOrbKind,
     bool& outOrbPulseRequested,
-    bool& outForceRelease
+    bool& outForceRelease,
+    bool& outCeilingVeto
 ) const {
     outOrbKind = OrbKind::None;
     outOrbPulseRequested = false;
     outForceRelease = false;
+    outCeilingVeto = false;
 
     float clearanceBias = features[1];
     float hazardProximity = features[2];
@@ -225,12 +227,28 @@ float Engine::computeModeHeuristic(
     float gravSign = snap.isUpsideDown ? -1.f : 1.f;
     bool isBall = snap.gamemodeId == static_cast<int>(GamemodeId::Ball);
 
-    // Widened orb window to handle ball/mid-air transitions
+    // Ceiling-hazard veto: prevent jumping/holding straight into overhead spikes or tutorial traps.
+    float minCeilingGap = 9999.f;
+    float maxFloorGap = 9999.f;
+    for (auto const& obj : nearby) {
+        if (obj.category == HitboxCategory::SpawnAntiCheat) continue;
+        if (obj.category != HitboxCategory::Hazard && obj.category != HitboxCategory::Solid) continue;
+        if (obj.relX < -10.f || obj.relX > 150.f) continue;
+
+        float halfH = std::max(8.f, obj.height * 0.5f);
+        float signedY = obj.relY * gravSign;
+        if (signedY > 0.f) {
+            minCeilingGap = std::min(minCeilingGap, signedY - halfH);
+        } else {
+            maxFloorGap = std::min(maxFloorGap, -signedY - halfH);
+        }
+    }
+
     NearbyObjectInfo const* targetOrb = nullptr;
     float bestDist = 9999.f;
     for (auto const& obj : nearby) {
         if (obj.category != HitboxCategory::Interactable || obj.orbKind == OrbKind::None) continue;
-        if (obj.relX >= -20.f && obj.relX <= 82.f && std::abs(obj.relY) <= 78.f) {
+        if (obj.relX >= -18.f && obj.relX <= 76.f && std::abs(obj.relY) <= 72.f) {
             float d = std::hypot(obj.relX, obj.relY);
             if (d < bestDist) {
                 bestDist = d;
@@ -250,6 +268,11 @@ float Engine::computeModeHeuristic(
                 return 0.96f;
 
             case OrbKind::GravityFlip:
+                if (minCeilingGap < 44.f && !isBall) {
+                    outCeilingVeto = true;
+                    outForceRelease = true;
+                    return 0.0f;
+                }
                 if ((isBall || clearanceBias * gravSign > -0.15f) && m_orbPulseCooldown <= 6) {
                     outOrbPulseRequested = true;
                     return 0.92f;
@@ -258,6 +281,11 @@ float Engine::computeModeHeuristic(
 
             case OrbKind::Jump:
             case OrbKind::Generic:
+                if (minCeilingGap < 44.f) {
+                    outCeilingVeto = true;
+                    outForceRelease = true;
+                    return 0.0f;
+                }
                 if (m_orbPulseCooldown <= 6) {
                     outOrbPulseRequested = true;
                     return 0.92f;
@@ -269,22 +297,30 @@ float Engine::computeModeHeuristic(
         }
     }
 
+    if (minCeilingGap < 42.f) {
+        outCeilingVeto = true;
+        outForceRelease = true;
+        return 0.0f;
+    }
+
     float h = 0.25f;
     switch (static_cast<GamemodeId>(snap.gamemodeId)) {
         case GamemodeId::Cube:
-            h = (snap.isGrounded && hazardProximity > 0.24f) ? 0.88f : 0.15f;
+            h = (snap.isGrounded && hazardProximity > 0.24f && minCeilingGap > 52.f) ? 0.88f : 0.15f;
             break;
 
         case GamemodeId::Ship:
         case GamemodeId::Swing: {
-            float target = clearanceBias * gravSign * 0.9f - velYNorm * 0.35f;
+            float gapDiff = (minCeilingGap - maxFloorGap) / 110.f;
+            float target = std::clamp(gapDiff * 0.95f + clearanceBias * 0.3f - velYNorm * 0.35f, -1.f, 1.f);
             h = std::clamp(0.5f + target * 0.45f, 0.05f, 0.95f);
             break;
         }
 
         case GamemodeId::Wave: {
-            float target = clearanceBias * gravSign * 1.15f - velYNorm * 0.45f;
-            if (std::abs(clearanceBias) < 0.12f) {
+            float gapDiff = (minCeilingGap - maxFloorGap) / 95.f;
+            float target = std::clamp(gapDiff * 1.15f - velYNorm * 0.42f, -1.f, 1.f);
+            if (std::abs(gapDiff) < 0.12f) {
                 target = -velYNorm * 0.4f;
             }
             h = std::clamp(0.5f + target * 0.5f, 0.0f, 1.0f);
@@ -297,13 +333,15 @@ float Engine::computeModeHeuristic(
             break;
 
         case GamemodeId::UFO:
-            h = (clearanceBias * gravSign > 0.2f && velYNorm * gravSign < 0.35f) ? 0.85f : 0.15f;
+            h = (clearanceBias * gravSign > 0.2f && velYNorm * gravSign < 0.35f && minCeilingGap > 48.f)
+                ? 0.85f
+                : 0.15f;
             break;
 
         case GamemodeId::Robot:
-            if (snap.isGrounded && hazardProximity > 0.24f) {
+            if (snap.isGrounded && hazardProximity > 0.24f && minCeilingGap > 52.f) {
                 h = 0.88f;
-            } else if (!snap.isGrounded && hazardProximity > 0.45f && velYNorm * gravSign > 0.f) {
+            } else if (!snap.isGrounded && hazardProximity > 0.45f && velYNorm * gravSign > 0.f && minCeilingGap > 52.f) {
                 h = 0.72f;
             } else {
                 h = 0.15f;
@@ -325,12 +363,18 @@ DecisionResult Engine::evaluateStep(
     DecisionResult res;
     if (!m_hasSpawnPos && player) {
         m_spawnPos = player->getPosition();
+        m_attemptStartX = m_spawnPos.x;
+        m_bestAttemptX = m_spawnPos.x;
         m_hasSpawnPos = true;
     }
 
     if (m_orbPulseCooldown > 0) --m_orbPulseCooldown;
 
     auto snap = capturePlayer(player);
+    if (snap.x > m_bestAttemptX) {
+        m_bestAttemptX = snap.x;
+    }
+
     auto nearby = scanNearbyObjects(playLayer, snap, m_spawnPos);
     res.hitboxes = nearby;
 
@@ -347,6 +391,7 @@ DecisionResult Engine::evaluateStep(
                     CCRect objBox{obj.x - obj.width * 0.5f, obj.y - obj.height * 0.5f, obj.width, obj.height};
                     if (rectsOverlap(playerBox, objBox)) {
                         res.badHitboxDetected = true;
+                        m_badHitboxInAttempt = true;
                     }
                 }
                 break;
@@ -371,12 +416,17 @@ DecisionResult Engine::evaluateStep(
     OrbKind activeOrb = OrbKind::None;
     bool orbPulseRequested = false;
     bool forceRelease = false;
+    bool ceilingVeto = false;
     float heuristicHold = computeModeHeuristic(
-        snap, nearby, features, activeOrb, orbPulseRequested, forceRelease
+        snap, nearby, features, activeOrb, orbPulseRequested, forceRelease, ceilingVeto
     );
     res.activeOrbKind = activeOrb;
+    res.spotQuarantined = m_ai.isSpotQuarantined(snap.x, snap.y, snap.gamemodeId);
 
-    float aiWeight = std::clamp(static_cast<float>(m_ai.totalUpdates()) / 2500.f, 0.f, 0.45f);
+    // Keep deterministic control dominant; drop AI weight to 0 on quarantined death loops.
+    float aiWeight = res.spotQuarantined
+        ? 0.f
+        : std::clamp(static_cast<float>(m_ai.totalUpdates()) / 6000.f, 0.f, 0.25f);
     float blended = (1.f - aiWeight) * heuristicHold + aiWeight * prob;
 
     float holdPenalty = m_ai.deathPenaltyAt(snap.x, snap.y, 1, snap.gamemodeId);
@@ -400,10 +450,14 @@ DecisionResult Engine::evaluateStep(
         OrbKind dummyOrb = OrbKind::None;
         bool dummyPulse = false;
         bool dummyRelease = false;
-        float dotHeuristic = computeModeHeuristic(snap, nearby, f, dummyOrb, dummyPulse, dummyRelease);
+        bool dummyVeto = false;
+        float dotHeuristic = computeModeHeuristic(
+            snap, nearby, f, dummyOrb, dummyPulse, dummyRelease, dummyVeto
+        );
         float dotProb = (1.f - aiWeight) * dotHeuristic + aiWeight * m_ai.predictHoldProbability(f);
         dotProb = std::clamp(
-            dotProb - m_ai.deathPenaltyAt(dotX, dotY, 1, snap.gamemodeId) + m_ai.deathPenaltyAt(dotX, dotY, 0, snap.gamemodeId),
+            dotProb - m_ai.deathPenaltyAt(dotX, dotY, 1, snap.gamemodeId) +
+                m_ai.deathPenaltyAt(dotX, dotY, 0, snap.gamemodeId),
             0.f,
             1.f
         );
@@ -412,7 +466,7 @@ DecisionResult Engine::evaluateStep(
         dot.x = dotX;
         dot.y = dotY;
         dot.probability = dotProb;
-        dot.shouldJumpHere = !dummyRelease && (dotProb >= 0.55f);
+        dot.shouldJumpHere = !dummyRelease && !dummyVeto && (dotProb >= 0.55f);
         res.dots.push_back(dot);
     }
 
@@ -423,7 +477,7 @@ DecisionResult Engine::evaluateStep(
         if (forceRelease) {
             applyJumpInput(player, false);
             m_lastHoldState = false;
-            m_forceReleaseTicks = 0;
+            m_forceReleaseTicks = ceilingVeto ? 3 : 0;
         } else if (m_forceReleaseTicks > 0) {
             applyJumpInput(player, false);
             m_lastHoldState = false;
@@ -453,9 +507,12 @@ DecisionResult Engine::evaluateStep(
 void Engine::onLevelLoaded(std::string const& levelName) {
     m_currentLevel = levelName;
     m_spawnPos = CCPointZero;
+    m_attemptStartX = 0.f;
+    m_bestAttemptX = 0.f;
+    m_lastOrbKey = 0;
     m_hasSpawnPos = false;
-    m_deathLearnedThisAttempt = false;
     m_badHitboxInAttempt = false;
+    m_deathLearnedThisAttempt = false;
     m_forceReleaseTicks = 0;
     m_orbPulseCooldown = 0;
     m_activeTriggerSamples.clear();
@@ -469,6 +526,7 @@ void Engine::onFrameTick(PlayLayer* playLayer, PlayerObject* player) {
     if (m_hasSpawnPos && std::hypot(pos.x - m_spawnPos.x, pos.y - m_spawnPos.y) < 12.f) {
         m_deathLearnedThisAttempt = false;
         m_badHitboxInAttempt = false;
+        m_attemptStartX = pos.x;
         m_forceReleaseTicks = 0;
         m_orbPulseCooldown = 0;
     }
@@ -522,8 +580,17 @@ void Engine::onPlayerDeath(PlayLayer*, PlayerObject* player) {
     float deathX = player ? player->getPositionX() : m_lastX;
     float deathY = player ? player->getPositionY() : m_lastY;
     int modeId = detectGamemodeId(player);
+
     m_ai.recordDeathSpot(deathX, deathY, m_lastAction, modeId);
-    m_ai.applyOutcomeReward(-1.0f, 55);
+
+    float traveled = deathX - m_attemptStartX;
+    bool quarantined = m_ai.isSpotQuarantined(deathX, deathY, modeId);
+    if (traveled > 180.f && !quarantined) {
+        m_ai.applyOutcomeReward(-1.0f, 45, true);
+    } else {
+        m_ai.discardRecentSteps(45);
+        m_ai.applyOutcomeReward(-0.2f, 20, false);
+    }
 }
 
 void Engine::onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool died) {
@@ -543,24 +610,27 @@ void Engine::onAttemptReset(PlayLayer* playLayer, PlayerObject* player, bool die
 
     if (died) {
         onPlayerDeath(playLayer, player);
-    } else if (!m_deathLearnedThisAttempt && !m_badHitboxInAttempt) {
-        m_ai.applyOutcomeReward(1.0f, 65);
+    } else if (!m_deathLearnedThisAttempt && !m_badHitboxInAttempt && (m_lastX - m_attemptStartX) > 220.f) {
+        m_ai.applyOutcomeReward(1.0f, 65, true);
     }
 
     m_deathLearnedThisAttempt = false;
     m_badHitboxInAttempt = false;
+    m_attemptStartX = player ? player->getPositionX() : 0.f;
 }
 
 void Engine::onLevelComplete(PlayLayer*, PlayerObject*) {
     m_activeTriggerSamples.clear();
     m_spawnPos = CCPointZero;
+    m_attemptStartX = 0.f;
+    m_bestAttemptX = 0.f;
     m_hasSpawnPos = false;
     m_deathLearnedThisAttempt = false;
     m_badHitboxInAttempt = false;
     m_forceReleaseTicks = 0;
     m_orbPulseCooldown = 0;
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
-    m_ai.applyOutcomeReward(1.5f, 90);
+    m_ai.applyOutcomeReward(1.5f, 90, true);
 }
 
 } // namespace pathfinder
