@@ -1,9 +1,9 @@
 #include "MacroExporter.hpp"
 
 #include <Geode/utils/file.hpp>
-#include <Geode/utils/string.hpp>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
 using namespace geode::prelude;
 
@@ -40,8 +40,10 @@ std::string sanitizeFilename(const std::string& name) {
     return safe;
 }
 
-std::string toPathViewArg(const std::filesystem::path& p) {
-    return geode::utils::string::pathToString(p);
+std::string joinPath(asp::fs::PathView dir, const std::string& filename) {
+    std::filesystem::path p(std::string(dir.sv()));
+    p /= filename;
+    return p.string();
 }
 
 } // namespace
@@ -121,14 +123,12 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
     std::vector<uint8_t> out;
     out.reserve(256 + m.inputs.size() * 4);
 
-    // Header: Magic "GDR" + format version (2) + input tag
     out.push_back('G');
     out.push_back('D');
     out.push_back('R');
     writeVarUint(out, 2);
     writeStringField(out, "gdr.Input");
 
-    // Metadata
     writeStringField(out, m.author);
     writeStringField(out, m.description);
     writeVarUint(out, m.durationFrames);
@@ -142,9 +142,8 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
     writeVarInt(out, m.bot.version);
     writeVarUint(out, m.level.id);
     writeStringField(out, m.level.name);
-    writeVarUint(out, 0); // Extension block size = 0
+    writeVarUint(out, 0);
 
-    // Deaths (delta-encoded)
     writeVarUint(out, m.deaths.size());
     uint64_t prevDeath = 0;
     for (uint64_t d : m.deaths) {
@@ -152,7 +151,6 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
         prevDeath = d;
     }
 
-    // Inputs (delta-encoded frames + packed button/down/p2)
     writeVarUint(out, m.inputs.size());
     uint64_t prevFrame = 0;
     for (const auto& in : m.inputs) {
@@ -165,7 +163,7 @@ std::vector<uint8_t> serializeGDR2(const MacroData& rawMacro) {
             | (in.down ? 1ULL : 0ULL);
 
         writeVarUint(out, packed);
-        writeVarUint(out, 0); // Per-input extension size = 0
+        writeVarUint(out, 0);
     }
 
     return out;
@@ -198,42 +196,44 @@ std::vector<uint8_t> serializeGDRLegacy(const MacroData& rawMacro) {
     return out;
 }
 
-Result<std::filesystem::path> exportMacroFile(
+Result<std::string> exportMacroFile(
     const MacroData& rawMacro,
     ExportFormat format,
-    const std::filesystem::path& outputDir
+    asp::fs::PathView outputDir
 ) {
     MacroData m = extractNormalizedMacro(rawMacro);
     std::error_code ec;
-    std::filesystem::create_directories(outputDir, ec);
+    std::filesystem::create_directories(std::filesystem::path(std::string(outputDir.sv())), ec);
 
     std::string baseName = sanitizeFilename(m.level.name);
-    std::filesystem::path target;
 
     if (format == ExportFormat::JSON) {
-        target = outputDir / (baseName + ".gdr.json");
+        std::string filename = baseName + ".gdr.json";
+        std::string target = joinPath(outputDir, filename);
         auto data = serializeJSON(m);
-        if (auto res = file::writeString(toPathViewArg(target), data); !res) {
+        if (auto res = file::writeString(target, data); !res) {
             return Err("Failed to write .gdr.json macro");
         }
-        return Ok(target);
+        return Ok(filename);
     }
 
     if (format == ExportFormat::GDR2) {
-        target = outputDir / (baseName + ".gdr2");
+        std::string filename = baseName + ".gdr2";
+        std::string target = joinPath(outputDir, filename);
         auto bytes = serializeGDR2(m);
-        if (auto res = file::writeBinary(toPathViewArg(target), bytes); !res) {
+        if (auto res = file::writeBinary(target, bytes); !res) {
             return Err("Failed to write .gdr2 macro");
         }
-        return Ok(target);
+        return Ok(filename);
     }
 
-    target = outputDir / (baseName + ".gdr");
+    std::string filename = baseName + ".gdr";
+    std::string target = joinPath(outputDir, filename);
     auto bytes = serializeGDRLegacy(m);
-    if (auto res = file::writeBinary(toPathViewArg(target), bytes); !res) {
+    if (auto res = file::writeBinary(target, bytes); !res) {
         return Err("Failed to write .gdr macro");
     }
-    return Ok(target);
+    return Ok(filename);
 }
 
 } // namespace pathfinder::macro
