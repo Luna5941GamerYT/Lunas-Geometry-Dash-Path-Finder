@@ -6,7 +6,8 @@ using namespace pathfinder::macro;
 ExportPopup* ExportPopup::create(const MacroData& macro) {
     auto ret = new ExportPopup();
     ret->m_macro = extractNormalizedMacro(macro);
-    if (ret->initAnchored(300.f, 160.f, "GJ_square01.png")) {
+    if (ret->init(300.f, 160.f, "GJ_square01.png")) {
+        ret->setupPopup();
         ret->autorelease();
         return ret;
     }
@@ -14,7 +15,7 @@ ExportPopup* ExportPopup::create(const MacroData& macro) {
     return nullptr;
 }
 
-bool ExportPopup::setup() {
+bool ExportPopup::setupPopup() {
     this->setTitle("Export Macro");
 
     auto menu = CCMenu::create();
@@ -47,7 +48,7 @@ void ExportPopup::onExport(CCObject* sender) {
     }
 
     Notification::create(
-        "Saved " + res.unwrap().filename().string(),
+        "Saved " + res.unwrap(),
         NotificationIcon::Success
     )->show();
 }
