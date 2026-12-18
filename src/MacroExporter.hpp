@@ -47,7 +47,7 @@ struct MacroData {
     std::vector<MacroInput> inputs;
 };
 
-// Normalizes raw macro data (sorts by frame, clamps deltas, sets frame 0 base)
+// Normalizes raw macro data (sorts by frame, deduplicates deaths, fills defaults)
 MacroData extractNormalizedMacro(const MacroData& raw);
 
 // Serializers
