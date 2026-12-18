@@ -54,7 +54,7 @@ private:
 #else
         std::string err;
         if (solver.exportMacro(defaultPath, err)) {
-            geode::utils::file::openFolder(defaultPath.parent_path());
+            geode::utils::file::openFolder(defaultPath.parent_path().string());
             FLAlertLayer::create("Exported", fmt::format("Saved macro to:\n{}", defaultPath.string()).c_str(), "OK")->show();
         } else {
             FLAlertLayer::create("Export Failed", err.c_str(), "OK")->show();

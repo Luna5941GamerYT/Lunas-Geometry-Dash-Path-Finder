@@ -54,11 +54,11 @@ MacroSolver& MacroSolver::get() {
 
 float MacroSolver::speedMultiplier(int speedMode) const {
     switch (speedMode) {
-        case 0: return 0.7f;   // 0.5x-ish feel
-        case 1: return 1.0f;   // 1x
-        case 2: return 1.25f;  // 2x
-        case 3: return 1.51f;  // 3x
-        case 4: return 1.87f;  // 4x
+        case 0: return 0.7f;
+        case 1: return 1.0f;
+        case 2: return 1.25f;
+        case 3: return 1.51f;
+        case 4: return 1.87f;
         default: return 1.0f;
     }
 }
@@ -73,7 +73,6 @@ void MacroSolver::parseLevelObjects(std::string const& levelString) {
     m_levelLengthX = 3000.f;
     if (levelString.empty()) return;
 
-    // GD level strings separate objects with ';' and k-v pairs with ','
     std::stringstream ss(levelString);
     std::string objChunk;
     bool first = true;
@@ -81,7 +80,6 @@ void MacroSolver::parseLevelObjects(std::string const& levelString) {
     while (std::getline(ss, objChunk, ';')) {
         if (first) {
             first = false;
-            // Header chunk usually lacks '1,' object ID; still scan safely.
             if (objChunk.find("1,") == std::string::npos) continue;
         }
         if (objChunk.empty()) continue;
@@ -100,7 +98,6 @@ void MacroSolver::parseLevelObjects(std::string const& levelString) {
         if (!hasX || !hasY) continue;
         m_levelLengthX = std::max(m_levelLengthX, obj.x + 240.f);
 
-        // Basic classification covering hazards, solids, orbs, portals, pads
         if (obj.objectId == 36 || obj.objectId == 141 || obj.objectId == 1333) {
             obj.category = HitboxCategory::Interactable;
             obj.orbKind = OrbKind::Jump;
@@ -226,7 +223,6 @@ void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2,
     float gravSign = p.upsideDown ? -1.f : 1.f;
     float speed = baseSpeedPxPerSec(p.speedMode, p.mini);
 
-    // Check nearby orb triggers
     OrbKind nearbyOrb = OrbKind::None;
     for (auto const& obj : m_objects) {
         if (obj.category != HitboxCategory::Interactable) continue;
@@ -236,7 +232,6 @@ void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2,
         }
     }
 
-    // Check ceiling hazard veto using existing Engine proximity semantics
     float minCeilingGap = 9999.f;
     bool hazardAhead = false;
     for (auto const& obj : m_objects) {
@@ -316,7 +311,6 @@ void MacroSolver::advancePlayer(SimState& p, float dt, bool wantHold, bool isP2,
     p.x += speed * dt;
     p.y += p.velY * dt;
 
-    // Ground clamp
     float floorY = 105.f;
     if (p.y <= floorY) {
         p.y = floorY;
@@ -352,7 +346,6 @@ void MacroSolver::stepSolver(float budgetSeconds) {
         float prevX = m_p1.x;
         applyPortalsAt(m_p1, m_p2, m_dual, prevX);
 
-        // Query existing AI/heuristic prior lightly so AI stays intact
         PlayerSnapshot snap;
         snap.x = m_p1.x;
         snap.y = m_p1.y;
@@ -395,7 +388,6 @@ void MacroSolver::stepSolver(float budgetSeconds) {
             ++m_attempt;
             ++m_stuckFrames;
 
-            // Prune events after last safe checkpoint (every 240px)
             float checkpointX = std::max(0.f, std::floor(m_bestX / 240.f) * 240.f);
             m_events.erase(
                 std::remove_if(m_events.begin(), m_events.end(), [checkpointX](MacroEvent const& e) {
@@ -404,7 +396,6 @@ void MacroSolver::stepSolver(float budgetSeconds) {
                 m_events.end()
             );
 
-            // After repeated deaths at the same spot, advance recovery cursor slightly
             if (m_stuckFrames > 14) {
                 m_bestX += 90.f;
                 m_stuckFrames = 0;
@@ -454,8 +445,9 @@ SolveProgress MacroSolver::getProgress() const {
 
 std::filesystem::path MacroSolver::defaultExportPath() const {
     auto dir = Mod::get()->getSaveDir();
-    std::filesystem::create_directories(dir);
-    return std::filesystem::path(dir.string()) / (sanitizeName(m_levelName) + "_pathfinder.gdr2");
+    std::filesystem::path dirPath(dir.string());
+    std::filesystem::create_directories(dirPath);
+    return dirPath / (sanitizeName(m_levelName) + "_pathfinder.gdr2");
 }
 
 bool MacroSolver::exportMacro(std::filesystem::path const& targetPath, std::string& outError) const {
